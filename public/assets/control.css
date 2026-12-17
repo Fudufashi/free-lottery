@@ -966,6 +966,7 @@ button {
   padding: 8px 4px;
   font-size: 13px;
   color: var(--ink-2);
+  white-space: nowrap;
 }
 
 .probability-list {

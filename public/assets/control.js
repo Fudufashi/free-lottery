@@ -62,6 +62,7 @@
     probabilityState: $('probabilityState'),
     probabilityBody: $('probabilityBody'),
     probabilitySearch: $('probabilitySearch'),
+    probabilityRemainderBtn: $('probabilityRemainderBtn'),
     probabilityEqualBtn: $('probabilityEqualBtn'),
     probabilityList: $('probabilityList'),
     probabilityError: $('probabilityError'),
@@ -138,6 +139,7 @@
   let probabilityDirty = false;
   let probabilityEnabledDraft = false;
   let probabilityDraft = {};
+  let probabilityFixed = new Set();
   let probabilitySignature = '';
   let probabilityPoolSig = '';
   const PROBABILITY_RENDER_LIMIT = 400;
@@ -833,6 +835,7 @@
     probabilityPoolSig = '';
     probabilityEnabledDraft = false;
     probabilityDraft = {};
+    probabilityFixed.clear();
     showPair();
     setPairError('配对已失效，请重新输入大屏上的配对码');
     window.setTimeout(() => { try { dom.pairInput.focus(); } catch (err) { /* ignore */ } }, 60);
@@ -2005,6 +2008,46 @@
     return map;
   }
 
+  function distributeRemainingProbability() {
+    const items = probabilityItems();
+    if (!items.length) return;
+    const fixed = items.filter((item) => probabilityFixed.has(item));
+    const others = items.filter((item) => !probabilityFixed.has(item));
+    if (!others.length) {
+      toast('没有其他项目需要均分');
+      return;
+    }
+    let fixedCents = 0;
+    for (let i = 0; i < fixed.length; i += 1) {
+      const raw = probabilityDraft[fixed[i]];
+      if (raw === undefined || String(raw).trim() === '') {
+        toast('请先填写已设置项目的概率');
+        return;
+      }
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        toast('请先填写已设置项目的概率');
+        return;
+      }
+      fixedCents += Math.round(num * 100);
+    }
+    if (fixedCents > 10000) {
+      toast('已设置的概率合计超过 100%');
+      return;
+    }
+    const remaining = 10000 - fixedCents;
+    const base = Math.floor(remaining / others.length);
+    const extra = remaining - base * others.length;
+    others.forEach((item, idx) => {
+      const cents = base + (idx < extra ? 1 : 0);
+      probabilityDraft[item] = (cents / 100).toFixed(2);
+    });
+    probabilityDirty = true;
+    renderProbabilityList();
+    updateProbabilitySummary();
+    updateControls();
+  }
+
   function sanitizeProbabilityInput(raw) {
     let text = String(raw || '').replace(/[^\d.]/g, '');
     const firstDot = text.indexOf('.');
@@ -2157,6 +2200,7 @@
       probabilityEnabledDraft = false;
     }
     probabilityDirty = false;
+    probabilityFixed.clear();
     if (dom.probabilitySearch) dom.probabilitySearch.value = '';
     if (probabilityEnabledDraft) renderProbabilityList();
     else dom.probabilityList.textContent = '';
@@ -2323,6 +2367,7 @@
     const probLock = lockSettings || numbersDirty || probabilityItems().length === 0;
     dom.probabilitySwitch.disabled = probLock;
     dom.probabilitySearch.disabled = lockSettings || !probabilityEnabledDraft;
+    dom.probabilityRemainderBtn.disabled = lockSettings || !probabilityEnabledDraft;
     dom.probabilityEqualBtn.disabled = lockSettings || !probabilityEnabledDraft;
     dom.saveProbabilityBtn.disabled = lockSettings || !probabilityDirty || Boolean(probError);
     dom.probabilityList.querySelectorAll('.probability-input').forEach((input) => {
@@ -2784,10 +2829,16 @@
       updateControls();
     });
     dom.probabilitySearch.addEventListener('input', renderProbabilityList);
+    dom.probabilityRemainderBtn.addEventListener('click', () => {
+      if (!state || !connected || settingsBusy || busy || state.phase === 'rolling') return;
+      if (!probabilityEnabledDraft) return;
+      distributeRemainingProbability();
+    });
     dom.probabilityEqualBtn.addEventListener('click', () => {
       if (!state || !connected || settingsBusy || busy || state.phase === 'rolling') return;
       if (!probabilityEnabledDraft) return;
       probabilityDraft = equalProbabilityMap(probabilityItems());
+      probabilityFixed.clear();
       probabilityDirty = true;
       renderProbabilityList();
       updateProbabilitySummary();
@@ -2800,6 +2851,7 @@
       const cleaned = sanitizeProbabilityInput(input.value);
       if (input.value !== cleaned) input.value = cleaned;
       probabilityDraft[item] = cleaned;
+      probabilityFixed.add(item);
       probabilityDirty = true;
       updateProbabilitySummary();
       updateControls();
@@ -2814,6 +2866,7 @@
       const text = Math.max(0, Math.min(100, num)).toFixed(2);
       input.value = text;
       probabilityDraft[item] = text;
+      probabilityFixed.add(item);
       updateProbabilitySummary();
       updateControls();
     });
