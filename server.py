@@ -7,6 +7,7 @@ import io
 import ipaddress
 import json
 import locale
+import math
 import mimetypes
 import os
 import posixpath
@@ -369,24 +370,94 @@ def detect_wifi_name() -> str:
     return ""
 
 
+def is_hotspot_ip(ip: str) -> bool:
+    return str(ip or "").startswith("192.168.137.")
+
+
+def detect_network_adapters() -> list[tuple[str, str]]:
+    """返回 (网卡名称, IPv4) 列表，用于优先选择手机热点网卡。"""
+    adapters: list[tuple[str, str]] = []
+    if sys.platform.startswith("win"):
+        try:
+            out = _run_quiet(["ipconfig"])
+            current = ""
+            for line in out.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if not line[0].isspace() and stripped.endswith((":", "：")):
+                    current = stripped.rstrip(":：").strip()
+                    continue
+                match = re.search(r"IPv4[^:：]*[:：]\s*([0-9]+(?:\.[0-9]+){3})", stripped)
+                if match and current:
+                    adapters.append((current, match.group(1)))
+        except Exception:
+            pass
+        return adapters
+    if sys.platform.startswith("linux"):
+        try:
+            out = _run_quiet(["ip", "-o", "-4", "addr", "show"])
+            for line in out.splitlines():
+                match = re.match(r"^\d+:\s+([^:\s]+).*?\binet\s+([0-9]+(?:\.[0-9]+){3})/", line)
+                if match:
+                    adapters.append((match.group(1), match.group(2)))
+        except Exception:
+            pass
+    return adapters
+
+
 def detect_local_ips() -> list[str]:
-    candidates: list[str] = []
+    raw: list[tuple[str, str]] = []
+    try:
+        for name, ip in detect_network_adapters():
+            raw.append((str(name or ""), str(ip or "")))
+    except Exception:
+        pass
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             probe.connect(("8.8.8.8", 80))
-            candidates.append(probe.getsockname()[0])
+            raw.append(("", probe.getsockname()[0]))
         finally:
             probe.close()
     except Exception:
         pass
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            candidates.append(str(info[4][0]))
+            raw.append(("", str(info[4][0])))
     except Exception:
         pass
-    uniq: list[str] = []
-    for ip in candidates:
+
+    virtual_terms = (
+        "vethernet", "hyper-v", "vmware", "virtualbox", "vbox", "wsl", "docker",
+        "tailscale", "zerotier", "loopback", "bluetooth", "蓝牙", "virtual",
+    )
+    hotspot_terms = (
+        "本地连接*", "local area connection*", "wi-fi direct", "wifi direct",
+        "microsoft wi-fi direct", "热点", "hotspot", "tether",
+    )
+
+    def rank(name: str, ip: str) -> tuple[int, int]:
+        lname = name.lower()
+        if is_hotspot_ip(ip) or any(term in lname for term in hotspot_terms):
+            return (0, 0)
+        if any(term in lname for term in virtual_terms):
+            return (8, 0)
+        if any(term in lname for term in ("wlan", "wi-fi", "wifi", "无线局域网", "wireless")):
+            return (1, 0)
+        if any(term in lname for term in ("以太网", "ethernet", "eth", "en0", "enp")):
+            return (2, 0)
+        if ip.startswith("192.168."):
+            return (3, 0)
+        if ip.startswith("10."):
+            return (4, 0)
+        if re.match(r"^172\.(1[6-9]|2\d|3[01])\.", ip):
+            return (5, 0)
+        return (6, 0)
+
+    entries: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for idx, (name, ip) in enumerate(raw):
         try:
             addr = ipaddress.ip_address(ip)
         except Exception:
@@ -395,20 +466,13 @@ def detect_local_ips() -> list[str]:
             continue
         if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
             continue
-        if ip not in uniq:
-            uniq.append(ip)
-
-    def rank(ip: str) -> int:
-        if ip.startswith("192.168."):
-            return 0
-        if ip.startswith("10."):
-            return 1
-        if re.match(r"^172\.(1[6-9]|2\d|3[01])\.", ip):
-            return 2
-        return 3
-
-    uniq.sort(key=rank)
-    return uniq
+        if ip in seen:
+            continue
+        seen.add(ip)
+        score, order = rank(name, ip)
+        entries.append((score, order, idx, ip))
+    entries.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in entries]
 
 
 def network_snapshot() -> dict:
@@ -419,12 +483,14 @@ def network_snapshot() -> dict:
             return dict(base)
     wifi = detect_wifi_name()
     ips = detect_local_ips()
+    primary = ips[0] if ips else "127.0.0.1"
     base = {
         "wifi": wifi,
         "ips": ips,
-        "ip": ips[0] if ips else "127.0.0.1",
+        "ip": primary,
         "port": int(PORT),
         "localApp": LOCAL_APP_MODE,
+        "hotspot": bool(ips and any(is_hotspot_ip(ip) for ip in ips)),
     }
     with NETWORK_CACHE_LOCK:
         NETWORK_CACHE["ts"] = now
@@ -701,6 +767,8 @@ def initial_state() -> dict:
         "display": default_display(),
         "poolType": "number",
         "numbers": [],
+        "probabilityEnabled": False,
+        "probabilities": {},
         "allowRepeat": False,
         "drawCount": 1,
         "revealMode": "together",
@@ -716,6 +784,23 @@ def initial_state() -> dict:
     }
 
 
+def sanitize_probability_map(raw) -> dict[str, float]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, float] = {}
+    for key, value in raw.items():
+        if isinstance(value, bool):
+            continue
+        try:
+            num = float(value)
+        except Exception:
+            continue
+        if not math.isfinite(num) or num < 0 or num > 100:
+            continue
+        out[str(key)] = round(num, 2)
+    return out
+
+
 def normalize_state(state: dict) -> dict:
     """兼容旧数据：current 统一为号码数组，中奖记录补齐轮次 round。"""
     state.setdefault("title", "幸运抽奖")
@@ -728,6 +813,27 @@ def normalize_state(state: dict) -> dict:
     if not isinstance(state["numbers"], list):
         state["numbers"] = []
     state["numbers"] = [str(item) for item in state["numbers"]]
+
+    enabled = state.get("probabilityEnabled", False)
+    if not isinstance(enabled, bool):
+        enabled = False
+    cleaned_probs = sanitize_probability_map(state.get("probabilities"))
+    items = state["numbers"]
+    item_set = set(items)
+    cleaned_probs = {item: cleaned_probs[item] for item in items if item in cleaned_probs}
+    if enabled:
+        if (
+            not items
+            or len(cleaned_probs) != len(item_set)
+            or abs(sum(cleaned_probs.values()) - 100.0) > 0.011
+        ):
+            enabled = False
+            cleaned_probs = {}
+    else:
+        cleaned_probs = {}
+    state["probabilityEnabled"] = enabled
+    state["probabilities"] = cleaned_probs
+
     state.setdefault("allowRepeat", False)
     draw_count = state.get("drawCount", 1)
     if isinstance(draw_count, bool) or not isinstance(draw_count, int):
@@ -907,6 +1013,62 @@ def sequential_candidates(state: dict) -> list[str]:
     return [n for n in numbers if n not in drawn]
 
 
+def probability_weights(state: dict) -> dict[str, float] | None:
+    if not state.get("probabilityEnabled"):
+        return None
+    probs = state.get("probabilities")
+    if not isinstance(probs, dict) or not probs:
+        return None
+    return {str(k): float(v) for k, v in probs.items()}
+
+
+def positive_probability_candidates(state: dict, candidates: list[str]) -> list[str]:
+    weights = probability_weights(state)
+    if weights is None:
+        return list(candidates)
+    return [item for item in candidates if float(weights.get(item, 0)) > 0]
+
+
+def weighted_choice(candidates: list[str], weights: dict[str, float], rng=None) -> str | None:
+    if not candidates:
+        return None
+    rng = rng or secrets.SystemRandom()
+    total = 0.0
+    for item in candidates:
+        weight = float(weights.get(item, 0))
+        if weight > 0:
+            total += weight
+    if total <= 0:
+        return None
+    cursor = rng.random() * total
+    acc = 0.0
+    last_positive = None
+    for item in candidates:
+        weight = float(weights.get(item, 0))
+        if weight <= 0:
+            continue
+        last_positive = item
+        acc += weight
+        if cursor < acc:
+            return item
+    return last_positive
+
+
+def weighted_sample_without_replacement(
+    candidates: list[str], weights: dict[str, float], take: int
+) -> list[str]:
+    remaining = list(candidates)
+    picked: list[str] = []
+    rng = secrets.SystemRandom()
+    while remaining and len(picked) < take:
+        chosen = weighted_choice(remaining, weights, rng)
+        if chosen is None:
+            break
+        picked.append(chosen)
+        remaining.remove(chosen)
+    return picked
+
+
 def normalize_title(value) -> str:
     if not isinstance(value, str):
         raise ApiError(400, "invalid_title", "活动标题格式不正确")
@@ -1049,11 +1211,16 @@ def build_public_state(conn, row) -> dict:
     reveal_mode = state["revealMode"]
     round_target = int(state["roundTarget"])
     round_drawn = len(round_winners(state))
+    probs = state["probabilities"] if state["probabilityEnabled"] else {}
+
+    def is_drawable(item: str) -> bool:
+        return (not state["probabilityEnabled"]) or float(probs.get(item, 0)) > 0
+
     if allow_repeat:
-        eligible_count = len(numbers)
+        eligible_count = sum(1 for n in numbers if is_drawable(n))
     else:
         drawn = {w.get("number") for w in winners}
-        eligible_count = sum(1 for n in numbers if n not in drawn)
+        eligible_count = sum(1 for n in numbers if n not in drawn and is_drawable(n))
     return {
         "id": row["id"],
         "code": row["code"],
@@ -1062,6 +1229,9 @@ def build_public_state(conn, row) -> dict:
         "poolType": pool_type,
         "localApp": LOCAL_APP_MODE,
         "numbersText": format_pool_text(state),
+        "poolItems": numbers,
+        "probabilityEnabled": bool(state["probabilityEnabled"]),
+        "probabilities": probs,
         "width": max((len(n) for n in numbers), default=0),
         "allowRepeat": allow_repeat,
         "drawCount": draw_count,
@@ -1232,10 +1402,11 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
                 else:
                     need = count
                     candidates = eligible_numbers(state)
-                if len(candidates) < need:
-                    if need == 1 and not candidates:
+                active_candidates = positive_probability_candidates(state, candidates)
+                if len(active_candidates) < need:
+                    if need == 1 and not active_candidates:
                         raise ApiError(409, "no_eligible", f"{pool_label}中已没有可抽{pool_unit}")
-                    raise ApiError(409, "not_enough", f"可抽{pool_unit}不足，需要 {need} 个，当前仅剩 {len(candidates)} 个")
+                    raise ApiError(409, "not_enough", f"可抽{pool_unit}不足，需要 {need} 个，当前仅剩 {len(active_candidates)} 个")
                 if not continuing:
                     state["drawSeq"] = round_no + 1
                     state["roundTarget"] = count
@@ -1260,23 +1431,36 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
                     state["roundTarget"] = target
                     drawn = round_winners(state)
                     candidates = sequential_candidates(state)
+                    picked = None
                     if len(drawn) < target and candidates:
-                        picked = secrets.choice(candidates)
+                        weights = probability_weights(state)
+                        if weights is not None:
+                            picked = weighted_choice(candidates, weights)
+                        else:
+                            picked = secrets.choice(candidates)
+                    if picked is not None:
                         state["winners"].append({"number": picked, "at": now_ms(), "round": round_no})
                         numbers_now = [w["number"] for w in round_winners(state)]
                         state["current"] = numbers_now
                         # 挨个抽：每次暂停只锁定一个号码，未全部锁定前继续滚动。
                         state["phase"] = "revealed" if len(numbers_now) >= target else "rolling"
                     else:
-                        state["phase"] = "revealed" if drawn else "idle"
-                        state["current"] = [w["number"] for w in drawn] if drawn else []
+                        drawn_now = round_winners(state)
+                        state["phase"] = "revealed" if drawn_now else "idle"
+                        state["current"] = [w["number"] for w in drawn_now] if drawn_now else []
                 else:
                     eligible = eligible_numbers(state)
-                    count = int(state.get("roundTarget") or state["drawCount"])
+                    weights = probability_weights(state)
+                    count = int(state.get("roundTarget") or state.get("drawCount"))
+                    if weights is not None:
+                        eligible = positive_probability_candidates(state, eligible)
                     take = min(count, len(eligible))
                     if take > 0:
                         rng = secrets.SystemRandom()
-                        picked = rng.sample(eligible, take)
+                        if weights is not None:
+                            picked = weighted_sample_without_replacement(eligible, weights, take)
+                        else:
+                            picked = rng.sample(eligible, take)
                         if state.get("poolType") != "name":
                             picked.sort(key=int)
                         round_no = int(state.get("drawSeq", 0))
@@ -1385,6 +1569,46 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
                         new_state["roundTarget"] = 0
                         new_state["phase"] = "idle"
                         new_state["rollStartedAt"] = None
+                        new_state["probabilityEnabled"] = False
+                        new_state["probabilities"] = {}
+                if (("probabilityEnabled" in payload) or ("probabilities" in payload)) and is_partial_sequential(state):
+                    raise ApiError(409, "round_in_progress", "当前轮次尚未抽完，请先完成本轮或重置")
+                if "probabilityEnabled" in payload:
+                    if not isinstance(payload["probabilityEnabled"], bool):
+                        raise ApiError(400, "invalid_probability", "中奖概率开关格式不正确")
+                    new_state["probabilityEnabled"] = payload["probabilityEnabled"]
+                if "probabilities" in payload:
+                    raw_probs = payload["probabilities"]
+                    if not isinstance(raw_probs, dict):
+                        raise ApiError(400, "invalid_probability", "中奖概率格式不正确")
+                    if len(raw_probs) > MAX_NUMBERS + 100:
+                        raise ApiError(400, "too_many_probabilities", "中奖概率项过多")
+                    checked_probs: dict[str, float] = {}
+                    for key, value in raw_probs.items():
+                        if isinstance(value, bool) or not isinstance(value, (int, float)):
+                            raise ApiError(400, "invalid_probability", f"“{key}”的中奖概率格式不正确")
+                        num = float(value)
+                        if not math.isfinite(num) or num < 0 or num > 100:
+                            raise ApiError(400, "invalid_probability", f"“{key}”的中奖概率需在 0 到 100 之间")
+                        checked_probs[str(key)] = round(num, 2)
+                    new_state["probabilities"] = checked_probs
+                else:
+                    new_state["probabilities"] = sanitize_probability_map(new_state.get("probabilities"))
+                if new_state.get("probabilityEnabled"):
+                    items_now = list(new_state.get("numbers") or [])
+                    if not items_now:
+                        raise ApiError(400, "probability_empty_pool", "请先设置号码池或名单，再设置中奖概率")
+                    incoming = new_state.get("probabilities") if isinstance(new_state.get("probabilities"), dict) else {}
+                    if len(incoming) != len(items_now) or set(incoming.keys()) != set(items_now):
+                        raise ApiError(400, "probability_items", "请为全部号码或姓名设置中奖概率")
+                    total_prob = round(sum(float(incoming.get(item, 0)) for item in items_now), 2)
+                    if total_prob != 100.0:
+                        raise ApiError(400, "probability_sum", f"中奖概率合计必须为 100%，当前为 {total_prob:.2f}%")
+                    new_state["probabilities"] = {
+                        item: round(float(incoming.get(item, 0)), 2) for item in items_now
+                    }
+                else:
+                    new_state["probabilities"] = {}
                 comparable_old = {k: v for k, v in state.items() if k not in ("revision", "updatedAt")}
                 comparable_new = {k: v for k, v in new_state.items() if k not in ("revision", "updatedAt")}
                 if comparable_old == comparable_new:

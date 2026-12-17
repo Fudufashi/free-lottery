@@ -157,6 +157,48 @@
           <button class="btn btn-secondary btn-block" id="saveNumbersBtn" type="button" disabled>保存号码</button>
         </section>
 
+        <section class="card probability-card" id="probabilityCard">
+          <div class="card-head">
+            <h2>中奖概率</h2>
+            <span class="card-meta" id="probabilityMeta">平均随机</span>
+          </div>
+          <div class="rule-row probability-switch-row">
+            <div class="toggle-copy">
+              <span class="toggle-title">按概率抽奖</span>
+              <span class="toggle-state" id="probabilityState">已关闭 · 平均随机</span>
+            </div>
+            <button
+              class="switch"
+              id="probabilitySwitch"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              aria-label="按概率抽奖"
+            ><span></span></button>
+          </div>
+          <div class="probability-body" id="probabilityBody" hidden>
+            <div class="probability-tools">
+              <input
+                class="probability-search"
+                id="probabilitySearch"
+                type="search"
+                placeholder="搜索号码或姓名"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                aria-label="搜索号码或姓名"
+              >
+              <button class="text-btn probability-equal" id="probabilityEqualBtn" type="button">平均分配</button>
+            </div>
+            <div class="probability-list" id="probabilityList"></div>
+            <p class="form-error probability-error" id="probabilityError" role="alert" hidden></p>
+          </div>
+          <div class="probability-actions" id="probabilityActions" hidden>
+            <span class="probability-sum" id="probabilitySum">合计 0.00%</span>
+            <button class="btn btn-primary probability-save" id="saveProbabilityBtn" type="button" disabled>保存概率</button>
+          </div>
+        </section>
+
         <section class="card rules-card">
           <div class="rule-row">
             <div class="toggle-copy">

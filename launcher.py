@@ -65,14 +65,47 @@ def port_free(port: int) -> bool:
             pass
 
 
+def configured_port() -> int | None:
+    raw = os.environ.get("LOTTERY_PORT", "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
 def pick_port() -> tuple[int, bool]:
     """Return (port, already_running)."""
+    preferred = configured_port()
+    if preferred is not None:
+        if existing_instance(preferred):
+            return preferred, True
+        if port_free(preferred):
+            return preferred, False
     for port in range(8788, 8808):
         if existing_instance(port):
             return port, True
         if port_free(port):
             return port, False
+    if preferred is not None and existing_instance(preferred):
+        return preferred, True
     raise RuntimeError("没有可用端口")
+
+
+def open_hotspot_settings() -> None:
+    """打开 Windows 手机热点设置，手机连接该热点后可绕过校园网设备隔离。"""
+    try:
+        if os.name == "nt":
+            os.startfile("ms-settings:network-mobilehotspot")  # type: ignore[attr-defined]
+        else:
+            webbrowser.open("ms-settings:network-mobilehotspot")
+    except Exception:
+        try:
+            webbrowser.open("ms-settings:network-mobilehotspot")
+        except Exception:
+            pass
 
 
 def open_browser(url: str, delay: float = 0.0) -> None:
@@ -111,7 +144,7 @@ def run_window(server_module, httpd, port: int) -> None:
 
     root.title("Free lottery")
     root.configure(bg="#f5f5f7")
-    width, height = 392, 286
+    width, height = 392, 372
     try:
         screen_w = root.winfo_screenwidth()
         screen_h = root.winfo_screenheight()
@@ -151,6 +184,17 @@ def run_window(server_module, httpd, port: int) -> None:
 
     info_row(card, "WIFI", wifi_var, first=True)
     info_row(card, "IP", ip_var)
+
+    hint = tk.Label(
+        root,
+        text="校园网若无法扫码访问，请开启手机热点并用手机连接",
+        bg=bg,
+        fg=muted,
+        font=("Microsoft YaHei UI", 9),
+        wraplength=336,
+        justify="left",
+    )
+    hint.pack(fill="x", padx=27, pady=(9, 0))
 
     actions = tk.Frame(root, bg=bg)
     actions.pack(fill="x", padx=26, pady=(16, 0))
@@ -196,6 +240,14 @@ def run_window(server_module, httpd, port: int) -> None:
     )
     quit_btn.grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
+    hotspot_btn = tk.Button(
+        actions, text="手机热点设置", command=open_hotspot_settings, bg="#ffffff", fg=ink,
+        activebackground="#e8e8ed", activeforeground=ink,
+        font=("Microsoft YaHei UI", 10), relief="flat", bd=0,
+        highlightthickness=0, cursor="hand2", padx=12, pady=9,
+    )
+    hotspot_btn.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
     root.protocol("WM_DELETE_WINDOW", on_quit)
 
     stop_event = threading.Event()
@@ -205,7 +257,8 @@ def run_window(server_module, httpd, port: int) -> None:
             snap = server_module.network_snapshot()
             wifi = str(snap.get("wifi") or "").strip() or "未连接"
             ip = str(snap.get("ip") or "127.0.0.1").strip()
-            ip_text = f"{ip}:{port}"
+            hotspot = bool(snap.get("hotspot")) or ip.startswith("192.168.137.")
+            ip_text = f"{ip}:{port}" + (" · 热点" if hotspot else "")
         except Exception:
             wifi = "未连接"
             ip_text = f"127.0.0.1:{port}"

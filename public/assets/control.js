@@ -56,6 +56,18 @@
     numbersInput: $('numbersInput'),
     numbersError: $('numbersError'),
     saveNumbersBtn: $('saveNumbersBtn'),
+    probabilityCard: $('probabilityCard'),
+    probabilityMeta: $('probabilityMeta'),
+    probabilitySwitch: $('probabilitySwitch'),
+    probabilityState: $('probabilityState'),
+    probabilityBody: $('probabilityBody'),
+    probabilitySearch: $('probabilitySearch'),
+    probabilityEqualBtn: $('probabilityEqualBtn'),
+    probabilityList: $('probabilityList'),
+    probabilityError: $('probabilityError'),
+    probabilityActions: $('probabilityActions'),
+    probabilitySum: $('probabilitySum'),
+    saveProbabilityBtn: $('saveProbabilityBtn'),
     batchState: $('batchState'),
     batchValue: $('batchValue'),
     batchMinus: $('batchMinus'),
@@ -123,6 +135,12 @@
   let excelSheetIndex = 0;
   let excelUseHeader = true;
   let excelColumnIndex = 0;
+  let probabilityDirty = false;
+  let probabilityEnabledDraft = false;
+  let probabilityDraft = {};
+  let probabilitySignature = '';
+  let probabilityPoolSig = '';
+  const PROBABILITY_RENDER_LIMIT = 400;
 
   const DISPLAY_DEFAULTS = {
     texts: {
@@ -810,6 +828,11 @@
     syncedNumbersText = null;
     historySignature = '';
     resetCustomLocal();
+    probabilityDirty = false;
+    probabilitySignature = '';
+    probabilityPoolSig = '';
+    probabilityEnabledDraft = false;
+    probabilityDraft = {};
     showPair();
     setPairError('配对已失效，请重新输入大屏上的配对码');
     window.setTimeout(() => { try { dom.pairInput.focus(); } catch (err) { /* ignore */ } }, 60);
@@ -1174,6 +1197,7 @@
 
     renderHistory(next.winners || []);
     syncCustomFromState(next.display, Boolean(initial));
+    syncProbabilityFromState(next, Boolean(initial));
     updateControls();
     return true;
   }
@@ -1954,6 +1978,238 @@
     }
   }
 
+  function poolItemsFor(next) {
+    if (!next) return [];
+    if (Array.isArray(next.poolItems)) return next.poolItems.map(String);
+    return String(next.numbersText || '')
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }
+
+  function probabilityItems() {
+    return poolItemsFor(state);
+  }
+
+  function equalProbabilityMap(items) {
+    const map = {};
+    const count = items.length;
+    if (!count) return map;
+    const baseCents = Math.floor(10000 / count);
+    const extra = 10000 - baseCents * count;
+    items.forEach((item, idx) => {
+      const cents = baseCents + (idx < extra ? 1 : 0);
+      map[item] = (cents / 100).toFixed(2);
+    });
+    return map;
+  }
+
+  function sanitizeProbabilityInput(raw) {
+    let text = String(raw || '').replace(/[^\d.]/g, '');
+    const firstDot = text.indexOf('.');
+    if (firstDot !== -1) {
+      text = text.slice(0, firstDot + 1) + text.slice(firstDot + 1).replace(/\./g, '');
+    }
+    let [intPart, decPart] = text.split('.');
+    intPart = intPart.replace(/^0+(?=\d)/, '');
+    intPart = intPart.slice(0, 3);
+    if (decPart !== undefined) {
+      decPart = decPart.slice(0, 2);
+      text = `${intPart || '0'}.${decPart}`;
+    } else {
+      text = intPart;
+    }
+    if (text !== '' && Number(text) > 100) text = '100';
+    return text;
+  }
+
+  function probabilityDraftSumCents() {
+    const items = probabilityItems();
+    let cents = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const raw = probabilityDraft[items[i]];
+      if (raw === undefined || String(raw).trim() === '') return NaN;
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0 || num > 100) return NaN;
+      cents += Math.round(num * 100);
+    }
+    return cents;
+  }
+
+  function probabilityDraftError() {
+    const items = probabilityItems();
+    if (!items.length) return '请先设置号码池或名单';
+    for (let i = 0; i < items.length; i += 1) {
+      const raw = probabilityDraft[items[i]];
+      if (raw === undefined || String(raw).trim() === '') return '请输入 0 到 100 之间的概率';
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0 || num > 100) return '请输入 0 到 100 之间的概率';
+    }
+    const cents = probabilityDraftSumCents();
+    if (!Number.isFinite(cents)) return '请输入 0 到 100 之间的概率';
+    if (cents !== 10000) return `概率合计必须为 100%，当前为 ${(cents / 100).toFixed(2)}%`;
+    return '';
+  }
+
+  function updateProbabilitySummary() {
+    if (!dom.probabilityCard) return;
+    const enabled = probabilityEnabledDraft;
+    dom.probabilitySwitch.setAttribute('aria-checked', String(enabled));
+    dom.probabilityState.textContent = enabled ? '按设定比例抽取' : '已关闭 · 平均随机';
+    dom.probabilityBody.hidden = !enabled;
+    dom.probabilityActions.hidden = !enabled && !probabilityDirty;
+    dom.probabilitySum.hidden = !enabled;
+    dom.saveProbabilityBtn.textContent = enabled ? '保存概率' : '保存设置';
+    if (!enabled) {
+      dom.probabilityMeta.textContent = probabilityDirty ? '有未保存修改' : '平均随机';
+      dom.probabilityError.textContent = '';
+      dom.probabilityError.hidden = true;
+      return;
+    }
+    const cents = probabilityDraftSumCents();
+    const valid = Number.isFinite(cents);
+    const sumText = valid ? (cents / 100).toFixed(2) : '0.00';
+    dom.probabilitySum.textContent = `合计 ${sumText}%`;
+    dom.probabilitySum.classList.toggle('is-warn', !valid || cents !== 10000);
+    const err = probabilityDraftError();
+    dom.probabilityError.textContent = err || '';
+    dom.probabilityError.hidden = !err;
+    dom.probabilityMeta.textContent = probabilityDirty ? '有未保存修改' : '已启用';
+  }
+
+  function renderProbabilityList() {
+    if (!dom.probabilityList) return;
+    const list = dom.probabilityList;
+    list.textContent = '';
+    if (!probabilityEnabledDraft) return;
+    const items = probabilityItems();
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'probability-empty';
+      empty.textContent = '暂无号码或姓名';
+      list.appendChild(empty);
+      return;
+    }
+    const query = dom.probabilitySearch ? dom.probabilitySearch.value.trim().toLowerCase() : '';
+    const filtered = query ? items.filter((item) => item.toLowerCase().includes(query)) : items;
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'probability-empty';
+      empty.textContent = '没有匹配项';
+      list.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    filtered.slice(0, PROBABILITY_RENDER_LIMIT).forEach((item) => {
+      const row = document.createElement('label');
+      row.className = 'probability-row';
+      const name = document.createElement('span');
+      name.className = 'probability-item';
+      name.textContent = item;
+      name.title = item;
+      const wrap = document.createElement('span');
+      wrap.className = 'probability-input-wrap';
+      const input = document.createElement('input');
+      input.className = 'probability-input';
+      input.type = 'text';
+      input.inputMode = 'decimal';
+      input.autocomplete = 'off';
+      input.dataset.item = item;
+      input.value = probabilityDraft[item] !== undefined ? String(probabilityDraft[item]) : '';
+      input.setAttribute('aria-label', `${item} 中奖概率`);
+      const unit = document.createElement('span');
+      unit.className = 'probability-unit';
+      unit.textContent = '%';
+      wrap.append(input, unit);
+      row.append(name, wrap);
+      frag.appendChild(row);
+    });
+    if (filtered.length > PROBABILITY_RENDER_LIMIT) {
+      const note = document.createElement('div');
+      note.className = 'probability-empty';
+      note.textContent = `仅显示前 ${PROBABILITY_RENDER_LIMIT} 项，可通过搜索定位`;
+      frag.appendChild(note);
+    }
+    list.appendChild(frag);
+  }
+
+  function syncProbabilityFromState(next, force) {
+    if (!next || !dom.probabilityCard) return;
+    const items = poolItemsFor(next);
+    const poolSig = `${next.poolType || 'number'}|${items.join('\u0001')}`;
+    const enabled = Boolean(next.probabilityEnabled);
+    const saved = (next.probabilities && typeof next.probabilities === 'object') ? next.probabilities : {};
+    const sig = `${poolSig}|${enabled}|${JSON.stringify(saved)}`;
+    const poolChanged = poolSig !== probabilityPoolSig;
+    if (!force && probabilityDirty && !poolChanged) return;
+    if (!force && !poolChanged && sig === probabilitySignature) return;
+    probabilityPoolSig = poolSig;
+    probabilitySignature = sig;
+    probabilityEnabledDraft = enabled;
+    if (enabled && items.length > 0 && items.every((item) => (
+      Object.prototype.hasOwnProperty.call(saved, item) && Number.isFinite(Number(saved[item]))
+    ))) {
+      probabilityDraft = {};
+      items.forEach((item) => { probabilityDraft[item] = Number(saved[item]).toFixed(2); });
+    } else {
+      probabilityDraft = equalProbabilityMap(items);
+      probabilityEnabledDraft = false;
+    }
+    probabilityDirty = false;
+    if (dom.probabilitySearch) dom.probabilitySearch.value = '';
+    if (probabilityEnabledDraft) renderProbabilityList();
+    else dom.probabilityList.textContent = '';
+    updateProbabilitySummary();
+  }
+
+  async function saveProbability() {
+    if (!state || !connected || settingsBusy || busy || !probabilityDirty) return;
+    const enabled = probabilityEnabledDraft;
+    if (enabled) {
+      const err = probabilityDraftError();
+      if (err) {
+        updateProbabilitySummary();
+        updateControls();
+        return;
+      }
+    }
+    const body = { type: 'updateSettings', probabilityEnabled: enabled };
+    if (enabled) {
+      const items = probabilityItems();
+      const probabilities = {};
+      items.forEach((item) => {
+        probabilities[item] = Math.round(Number(probabilityDraft[item]) * 100) / 100;
+      });
+      body.probabilities = probabilities;
+    }
+    settingsBusy = true;
+    updateControls();
+    try {
+      const data = await api(sessionPath('action'), { method: 'POST', body });
+      probabilityDirty = false;
+      probabilitySignature = '';
+      const applied = applyState(data.state);
+      if (!applied && state) syncProbabilityFromState(state, true);
+      toast(enabled ? '中奖概率已保存' : '已恢复平均随机');
+    } catch (err) {
+      if ([401, 403, 404].includes(err.status)) {
+        handleExpired();
+        return;
+      }
+      if (err.status === 400) {
+        dom.probabilityError.textContent = err.message || '保存失败，请重试';
+        dom.probabilityError.hidden = false;
+      } else {
+        toast(err.message || '保存失败，请重试');
+      }
+      if (err.status === 409) refreshState();
+    } finally {
+      settingsBusy = false;
+      updateControls();
+    }
+  }
+
   function updateControls() {
     if (!state) return;
     const rolling = state.phase === 'rolling';
@@ -2062,6 +2318,17 @@
     customRefs.presetBtns.forEach((btn) => { btn.disabled = lockSettings; });
     dom.resetCustomBtn.disabled = lockSettings;
     dom.saveCustomBtn.disabled = lockSettings;
+
+    const probError = probabilityEnabledDraft ? probabilityDraftError() : '';
+    const probLock = lockSettings || numbersDirty || probabilityItems().length === 0;
+    dom.probabilitySwitch.disabled = probLock;
+    dom.probabilitySearch.disabled = lockSettings || !probabilityEnabledDraft;
+    dom.probabilityEqualBtn.disabled = lockSettings || !probabilityEnabledDraft;
+    dom.saveProbabilityBtn.disabled = lockSettings || !probabilityDirty || Boolean(probError);
+    dom.probabilityList.querySelectorAll('.probability-input').forEach((input) => {
+      input.disabled = lockSettings;
+    });
+    updateProbabilitySummary();
     updateCustomMeta();
   }
 
@@ -2499,6 +2766,58 @@
     dom.pasteNamesBtn.addEventListener('click', pasteNamesFromClipboard);
 
     dom.saveNumbersBtn.addEventListener('click', saveNumbers);
+    dom.probabilitySwitch.addEventListener('click', () => {
+      if (!state || !connected || settingsBusy || busy || state.phase === 'rolling') return;
+      if (numbersDirty || probabilityItems().length === 0) return;
+      probabilityEnabledDraft = !probabilityEnabledDraft;
+      if (probabilityEnabledDraft) {
+        const items = probabilityItems();
+        if (!items.every((item) => Object.prototype.hasOwnProperty.call(probabilityDraft, item))) {
+          probabilityDraft = equalProbabilityMap(items);
+        }
+        renderProbabilityList();
+      } else {
+        dom.probabilityList.textContent = '';
+      }
+      probabilityDirty = true;
+      updateProbabilitySummary();
+      updateControls();
+    });
+    dom.probabilitySearch.addEventListener('input', renderProbabilityList);
+    dom.probabilityEqualBtn.addEventListener('click', () => {
+      if (!state || !connected || settingsBusy || busy || state.phase === 'rolling') return;
+      if (!probabilityEnabledDraft) return;
+      probabilityDraft = equalProbabilityMap(probabilityItems());
+      probabilityDirty = true;
+      renderProbabilityList();
+      updateProbabilitySummary();
+      updateControls();
+    });
+    dom.probabilityList.addEventListener('input', (ev) => {
+      const input = ev.target && ev.target.closest ? ev.target.closest('.probability-input') : null;
+      if (!input) return;
+      const item = input.dataset.item || '';
+      const cleaned = sanitizeProbabilityInput(input.value);
+      if (input.value !== cleaned) input.value = cleaned;
+      probabilityDraft[item] = cleaned;
+      probabilityDirty = true;
+      updateProbabilitySummary();
+      updateControls();
+    });
+    dom.probabilityList.addEventListener('focusout', (ev) => {
+      const input = ev.target && ev.target.closest ? ev.target.closest('.probability-input') : null;
+      if (!input) return;
+      const item = input.dataset.item || '';
+      if (input.value === '') return;
+      const num = Number(input.value);
+      if (!Number.isFinite(num)) return;
+      const text = Math.max(0, Math.min(100, num)).toFixed(2);
+      input.value = text;
+      probabilityDraft[item] = text;
+      updateProbabilitySummary();
+      updateControls();
+    });
+    dom.saveProbabilityBtn.addEventListener('click', saveProbability);
     dom.repeatSwitch.addEventListener('click', toggleRepeat);
     dom.modeTogether.addEventListener('click', () => changeRevealMode('together'));
     dom.modeSequential.addEventListener('click', () => changeRevealMode('sequential'));
