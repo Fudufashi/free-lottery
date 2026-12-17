@@ -1,6 +1,6 @@
 # Free lottery
 
-免费的大屏随机抽奖应用，支持号码与姓名名单两种奖池。实时联动的大屏与手机控制台，后端仅依赖 Python 标准库与 SQLite，前端为原生 HTML / CSS / JavaScript，无需构建步骤或第三方依赖。
+免费的大屏随机抽奖应用，支持号码与姓名名单两种奖池。实时联动的大屏与手机控制台，后端仅依赖 Python 标准库与 SQLite，前端为原生 HTML / CSS / JavaScript，无需构建步骤或第三方依赖。提供 Windows 单文件本地应用，双击即可启动并自动打开大屏。
 
 - 配对方式：大屏右上角展示 6 位配对码，手机端输入后即可控制大屏
 
@@ -11,6 +11,7 @@
 - 号码池支持区间与列表批量录入（如 `001-100`、`1,3,5`），自动去重并统一位数
 - 手机端提供起始/结束号码快捷生成，自动补齐位数并填入号码池预览，确认后保存生效
 - 号码池与名单池可随时切换：名单模式在手机端一行一个姓名，支持导入 `.txt` / `.csv` 文件（自动识别 UTF-8 与 GBK 编码）或粘贴剪贴板内容，自动去除空行、合并多余空格并去重，最多 5000 个姓名，单个姓名不超过 40 个字符
+- 支持导入 `.xlsx` / `.xlsm` Excel 表格：自动识别工作表数量与列数，手机端弹窗手动选择列标题，可切换工作表与“首行是表头”，预览姓名后一键填入名单（旧版 `.xls` 需另存为 `.xlsx`）
 - 名单滚动动画使用名单中出现过的全部字符：中文位置只轮换中文字符，英文位置只轮换英文字母，空格与其他符号保留；每个滚动位置随机采用名单中某个姓名的长度与字符类型模板，逐个暂停时已锁定姓名以强调色显示
 - 每次抽取数量可设置为 1–20 个，支持两种抽奖方式：
   - 一起抽：同一轮内多个号码同时滚动、同屏揭晓
@@ -23,7 +24,8 @@
 - 多台手机可同时配对同一大屏；配对成功后手机端显示 6 位配对码与在线台数，可直接让其他手机输入配对；任一台退出只断开本机，全部退出后大屏恢复配对码
 - 手机端自动将中奖记录保存在本机，退出配对、刷新或重置后仍可在配对页「历史记录」中随时查看，并支持手动清空
 - 大屏配对码在手机配对成功后自动隐藏；所有手机退出配对后重新显示
-- 手机端“大屏自定义”支持修改全部文字、5 项主题色与 11 项显示信息开关，支持浅色/深色预设、恢复默认，保存后通过 SSE 实时同步大屏
+- 大屏实时展示当前连接的 WiFi 名称、局域网 IP 地址与手机控制端二维码，手机扫码即可打开控制页；本地 Windows 应用默认开启，线上部署默认隐藏，可在手机端按需打开
+- 手机端“大屏自定义”支持修改全部文字、5 项主题色与 14 项显示信息开关（含 WiFi 名称、IP 地址、扫码二维码），支持浅色/深色预设、恢复默认，保存后通过 SSE 实时同步大屏
 - SQLite 持久化，SSE 实时推送，断线自动重连与轮询兜底
 
 ## 快速开始
@@ -47,7 +49,31 @@ python3 server.py
 | --- | --- | --- |
 | `LOTTERY_HOST` | `127.0.0.1` | 监听地址 |
 | `LOTTERY_PORT` | `8788` | 监听端口 |
-| `LOTTERY_DATA_DIR` | `./data` | SQLite 数据目录 |
+| `LOTTERY_DATA_DIR` | `./data`（本地应用为 `%LOCALAPPDATA%\FreeLottery\data`） | SQLite 数据目录 |
+| `LOTTERY_LOCAL_APP` | `0` | 设为 `1` 时启用本地应用模式：监听局域网、默认显示 WiFi/IP/二维码，并自动检测本机 WiFi |
+| `LOTTERY_PUBLIC_URL` | 空 | 线上部署时显式指定大屏二维码使用的控制端地址（例如 `https://example.com/lottery/control`） |
+
+## Windows 本地应用
+
+仓库的 GitHub Releases 提供单文件可执行程序 `FreeLottery-Windows-x64.exe`（PyInstaller 单文件自解压，无需安装 Python）：
+
+1. 双击运行，程序自动启动本地服务、打开大屏页面，并显示包含 WiFi、局域网 IP 与“打开大屏”“退出”按钮的控制窗口
+2. 大屏右上角自动显示 WiFi、IP 与二维码，手机连接同一局域网后扫码即可打开控制端
+3. 数据保存在 `%LOCALAPPDATA%\FreeLottery\data`，重复打开会复用已运行的服务并自动打开大屏
+4. 首次运行如出现 Windows 防火墙提示，请允许“专用网络”访问，否则同一局域网内的手机无法打开控制端
+
+也可以在 Windows 上自行构建（需要 Python 3.10+ 与 PyInstaller）：
+
+```powershell
+pip install pyinstaller
+.\scripts\build_windows.ps1
+```
+
+产物位于 `dist\FreeLottery.exe`。直接以 Python 运行本地模式：
+
+```bash
+python launcher.py
+```
 
 ## 部署
 
@@ -62,11 +88,13 @@ python3 server.py
 
 ```text
 .
-├── server.py                  # HTTP 服务、状态机、SSE 与持久化
+├── server.py                  # HTTP 服务、状态机、SSE、Excel 解析与持久化
+├── launcher.py                # Windows 本地应用启动器（Tk 控制窗口）
+├── scripts/build_windows.ps1  # Windows 单文件可执行程序打包脚本
 ├── public/
 │   ├── screen.html            # 大屏页面
 │   ├── control.html           # 手机控制端页面
-│   └── assets/                # 样式、脚本与图标
+│   └── assets/                # 样式、脚本、二维码库与图标
 ├── deploy/                    # systemd / Nginx 参考配置
 ├── LICENSE
 └── README.md
@@ -75,3 +103,5 @@ python3 server.py
 ## 开源协议
 
 [MIT](LICENSE)
+
+二维码生成使用 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)（MIT License，版权声明保留在 `public/assets/qrcode.js` 文件头）。

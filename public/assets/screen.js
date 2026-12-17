@@ -19,6 +19,14 @@
     pairPath: $('pairPath'),
     pairDot: $('pairDot'),
     pairStatus: $('pairStatus'),
+    connectCard: $('connectCard'),
+    connectInfo: $('connectInfo'),
+    connectWifiRow: $('connectWifiRow'),
+    connectIpRow: $('connectIpRow'),
+    connectWifi: $('connectWifi'),
+    connectIp: $('connectIp'),
+    connectQr: $('connectQr'),
+    connectQrWrap: $('connectQrWrap'),
     heroEyebrow: $('heroEyebrow'),
     heroSub: $('heroSub'),
     numberStage: $('numberStage'),
@@ -92,6 +100,9 @@
       statDrawn: true,
       recent: true,
       fullscreen: true,
+      connectWifi: false,
+      connectIp: false,
+      connectQr: false,
     },
   };
 
@@ -143,6 +154,12 @@
   let autoPairPath = '';
   let fullscreenSupported = false;
   let confettiPalette = ['#e6c17a', '#b78a3e', '#0b0c0f', '#8e8e93', '#d4af6a', '#c7c7cc'];
+  let networkInfo = null;
+  let networkTimer = 0;
+  let networkBusy = false;
+  let networkListenersBound = false;
+  let lastQrUrl = '';
+  const NETWORK_POLL_MS = 4000;
 
   function normalizeDisplay(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
@@ -283,6 +300,94 @@
     dom.fullscreenBtn.classList.toggle('is-hidden', !visible);
   }
 
+  function buildQrMarkup(url) {
+    if (!url || typeof qrcode !== 'function') return '';
+    try {
+      const qr = qrcode(0, 'M');
+      qr.addData(url);
+      qr.make();
+      return qr.createSvgTag({ cellSize: 4, margin: 1, scalable: true, alt: '手机扫码打开控制端' });
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function renderConnectCard() {
+    if (!dom.connectCard) return;
+    const vis = currentDisplay.visibility;
+    const showWifi = Boolean(vis.connectWifi);
+    const showIp = Boolean(vis.connectIp);
+    const showQr = Boolean(vis.connectQr);
+    const hasData = Boolean(networkInfo);
+    const hasInfo = showWifi || showIp;
+    dom.connectCard.hidden = !hasData || (!showWifi && !showIp && !showQr);
+    dom.connectInfo.hidden = !hasInfo;
+    dom.connectWifiRow.hidden = !showWifi;
+    dom.connectIpRow.hidden = !showIp;
+    if (!hasData) return;
+    const wifi = String(networkInfo.wifi || '').trim() || '未连接';
+    const ip = String(networkInfo.ip || '').trim();
+    const port = Number(networkInfo.port) || 0;
+    const ipText = ip ? (port && port !== 80 && port !== 443 ? `${ip}:${port}` : ip) : '未连接';
+    dom.connectWifi.textContent = wifi;
+    dom.connectIp.textContent = ipText;
+    dom.connectWifi.title = wifi;
+    dom.connectIp.title = ipText;
+    const url = String(networkInfo.controlUrl || '').trim();
+    if (showQr && url) {
+      if (url !== lastQrUrl) {
+        dom.connectQr.innerHTML = buildQrMarkup(url);
+        lastQrUrl = url;
+      }
+      const hasSvg = Boolean(dom.connectQr.querySelector('svg'));
+      dom.connectQrWrap.hidden = !hasSvg;
+      dom.connectQr.title = url;
+      dom.connectQr.setAttribute('aria-label', `手机扫码打开控制端 ${url}`);
+    } else {
+      dom.connectQrWrap.hidden = true;
+    }
+    if (!showQr || dom.connectQrWrap.hidden) {
+      if (!showWifi && !showIp && dom.connectQrWrap.hidden) dom.connectCard.hidden = true;
+    }
+  }
+
+  function pageBasePath() {
+    const path = location.pathname || '/';
+    return path.endsWith('/') ? path : path.replace(/[^/]*$/, '') || '/';
+  }
+
+  async function refreshNetwork() {
+    if (networkBusy) return;
+    networkBusy = true;
+    try {
+      const base = encodeURIComponent(pageBasePath());
+      const data = await api(`network?base=${base}`, { timeoutMs: 5000 });
+      if (data && typeof data === 'object') {
+        networkInfo = data;
+        renderConnectCard();
+      }
+    } catch (err) {
+      /* 保留上一次结果，避免网络接口短暂异常时卡片闪烁 */
+    } finally {
+      networkBusy = false;
+    }
+  }
+
+  function startNetworkWatch() {
+    if (networkTimer) clearInterval(networkTimer);
+    refreshNetwork();
+    networkTimer = window.setInterval(() => {
+      if (!document.hidden) refreshNetwork();
+    }, NETWORK_POLL_MS);
+    if (!networkListenersBound) {
+      networkListenersBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshNetwork();
+      });
+      window.addEventListener('online', refreshNetwork);
+    }
+  }
+
   let appliedDisplaySig = '';
 
   function applyDisplayConfig(display, force) {
@@ -330,6 +435,7 @@
     dom.recentWrap.classList.toggle('is-hidden', !visibility.recent);
 
     syncFullscreenLabel();
+    renderConnectCard();
   }
 
   /* ===== 基础工具 ===== */
@@ -695,6 +801,7 @@
     applyState(data.state, true);
     connectEvents();
     startReconcile();
+    startNetworkWatch();
   }
 
   /* ===== 状态渲染 ===== */

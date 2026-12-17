@@ -2,24 +2,37 @@
 """Free lottery — 免费的大屏数字随机抽奖应用。"""
 from __future__ import annotations
 
+import base64
+import io
+import ipaddress
 import json
+import locale
 import mimetypes
 import os
+import posixpath
 import queue
 import re
 import secrets
 import hashlib
+import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import defaultdict
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = (BASE_DIR / "public").resolve()
 
 
@@ -37,11 +50,24 @@ def compute_asset_version() -> str:
     return digest.hexdigest()[:12]
 
 
+def default_data_dir() -> Path:
+    configured = os.environ.get("LOTTERY_DATA_DIR")
+    if configured:
+        return Path(configured)
+    if getattr(sys, "frozen", False):
+        if os.name == "nt":
+            base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or str(Path.home())
+            return Path(base) / "FreeLottery" / "data"
+        return Path.home() / ".local" / "share" / "free-lottery" / "data"
+    return BASE_DIR / "data"
+
+
 ASSET_VERSION = compute_asset_version()
-DATA_DIR = Path(os.environ.get("LOTTERY_DATA_DIR", str(BASE_DIR / "data"))).resolve()
+DATA_DIR = default_data_dir().resolve()
 DB_PATH = DATA_DIR / "lottery.db"
 HOST = os.environ.get("LOTTERY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LOTTERY_PORT", "8788"))
+LOCAL_APP_MODE = os.environ.get("LOTTERY_LOCAL_APP", "").strip().lower() in ("1", "true", "yes", "on")
 
 MAX_NUMBERS = 5000
 MAX_NAME_LENGTH = 40
@@ -49,6 +75,13 @@ MAX_DIGITS = 12
 MAX_DRAW_COUNT = 20
 MAX_TITLE_LEN = 24
 MAX_BODY_BYTES = 256 * 1024
+MAX_IMPORT_BODY_BYTES = 4 * 1024 * 1024
+MAX_EXCEL_BYTES = 2 * 1024 * 1024
+MAX_EXCEL_ROWS = MAX_NUMBERS + 1
+MAX_EXCEL_COLS = 60
+MAX_EXCEL_SHEETS = 20
+MAX_XLSX_UNCOMPRESSED = 32 * 1024 * 1024
+MAX_XLSX_MEMBER = 14 * 1024 * 1024
 
 DEFAULT_TEXTS = {
     "brand": "Free lottery",
@@ -132,6 +165,9 @@ DEFAULT_VISIBILITY = {
     "statDrawn": True,
     "recent": True,
     "fullscreen": True,
+    "connectWifi": LOCAL_APP_MODE,
+    "connectIp": LOCAL_APP_MODE,
+    "connectQr": LOCAL_APP_MODE,
 }
 
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
@@ -246,6 +282,417 @@ def apply_display_update(current_display, incoming) -> dict:
                 raise ApiError(400, "invalid_display_visibility", "显示设置格式不正确")
             result["visibility"][key] = value
     return result
+
+
+NETWORK_CACHE_LOCK = threading.Lock()
+NETWORK_CACHE = {"ts": 0.0, "base": None}
+
+
+def _run_quiet(args, timeout: float = 2.2) -> str:
+    kwargs = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "timeout": timeout,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(args, **kwargs)
+    raw = proc.stdout or b""
+    encodings = []
+    try:
+        encodings.append(locale.getpreferredencoding(False))
+    except Exception:
+        pass
+    if sys.platform.startswith("win"):
+        encodings.extend(["mbcs", "gb18030"])
+    encodings.extend(["utf-8", "utf-16"])
+    for enc in encodings:
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except Exception:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def detect_wifi_name() -> str:
+    if sys.platform.startswith("win"):
+        try:
+            out = _run_quiet(["netsh", "wlan", "show", "interfaces"])
+            for line in out.splitlines():
+                if ":" not in line:
+                    continue
+                key, value = line.split(":", 1)
+                if key.strip().upper() == "SSID":
+                    name = value.strip()
+                    if name:
+                        return name
+        except Exception:
+            pass
+        return ""
+    if sys.platform == "darwin":
+        try:
+            out = _run_quiet([
+                "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport",
+                "-I",
+            ])
+            for line in out.splitlines():
+                m = re.match(r"^\s*SSID:\s*(.+)$", line)
+                if m and m.group(1).strip():
+                    return m.group(1).strip()
+        except Exception:
+            pass
+        try:
+            out = _run_quiet(["networksetup", "-getairportnetwork", "en0"])
+            if ":" in out:
+                name = out.split(":", 1)[1].strip()
+                if name and "not associated" not in name.lower():
+                    return name
+        except Exception:
+            pass
+        return ""
+    for cmd in (["iwgetid", "-r"], ["nmcli", "-t", "-f", "active,ssid", "dev", "wifi"]):
+        try:
+            out = _run_quiet(cmd).strip()
+            if cmd[0] == "iwgetid":
+                if out:
+                    return out.splitlines()[0].strip()
+            else:
+                for line in out.splitlines():
+                    if line.startswith("yes:"):
+                        name = line[4:].strip()
+                        if name:
+                            return name
+        except Exception:
+            continue
+    return ""
+
+
+def detect_local_ips() -> list[str]:
+    candidates: list[str] = []
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(("8.8.8.8", 80))
+            candidates.append(probe.getsockname()[0])
+        finally:
+            probe.close()
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidates.append(str(info[4][0]))
+    except Exception:
+        pass
+    uniq: list[str] = []
+    for ip in candidates:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except Exception:
+            continue
+        if not isinstance(addr, ipaddress.IPv4Address):
+            continue
+        if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+            continue
+        if ip not in uniq:
+            uniq.append(ip)
+
+    def rank(ip: str) -> int:
+        if ip.startswith("192.168."):
+            return 0
+        if ip.startswith("10."):
+            return 1
+        if re.match(r"^172\.(1[6-9]|2\d|3[01])\.", ip):
+            return 2
+        return 3
+
+    uniq.sort(key=rank)
+    return uniq
+
+
+def network_snapshot() -> dict:
+    now = time.time()
+    with NETWORK_CACHE_LOCK:
+        base = NETWORK_CACHE["base"]
+        if base is not None and now - float(NETWORK_CACHE["ts"] or 0) < 3.0:
+            return dict(base)
+    wifi = detect_wifi_name()
+    ips = detect_local_ips()
+    base = {
+        "wifi": wifi,
+        "ips": ips,
+        "ip": ips[0] if ips else "127.0.0.1",
+        "port": int(PORT),
+        "localApp": LOCAL_APP_MODE,
+    }
+    with NETWORK_CACHE_LOCK:
+        NETWORK_CACHE["ts"] = now
+        NETWORK_CACHE["base"] = dict(base)
+    return base
+
+
+def sanitize_base_path(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text or len(text) > 200:
+        return "/"
+    if not text.startswith("/") or "//" in text or "\\" in text or ".." in text:
+        return "/"
+    if not re.fullmatch(r"/[A-Za-z0-9._~\-/]*", text):
+        return "/"
+    if not text.endswith("/"):
+        parent = text.rsplit("/", 1)[0]
+        text = (parent or "") + "/"
+    return text or "/"
+
+
+def build_network_payload(headers, base_path: str = "", public_path: str = "") -> dict:
+    base = network_snapshot()
+    control_url = ""
+    public_env = os.environ.get("LOTTERY_PUBLIC_URL", "").strip()
+    routed_path = sanitize_base_path(base_path) if base_path else sanitize_base_path(public_path)
+    if public_env:
+        if "/control" in public_env:
+            control_url = public_env
+        else:
+            control_url = public_env.rstrip("/") + "/control"
+    else:
+        host = (headers.get("Host", "") if headers else "") or ""
+        referer = (headers.get("Referer", "") if headers else "") or ""
+        ref = urlparse(referer)
+        proto = ((headers.get("X-Forwarded-Proto", "") if headers else "") or "").split(",")[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = ref.scheme if ref.scheme in ("http", "https") else "http"
+        host_name = host.split(":")[0].strip("[]").lower()
+        port = int(base["port"])
+        port_part = "" if port in (80, 443) else f":{port}"
+        if base["localApp"] or host_name in ("", "localhost", "127.0.0.1", "::1"):
+            lan_ip = base.get("ip") or ""
+            if lan_ip:
+                control_url = f"http://{lan_ip}{port_part}{routed_path}control"
+            else:
+                control_url = f"http://127.0.0.1{port_part}{routed_path}control"
+        else:
+            url_host = ref.netloc if (ref.scheme and ref.netloc) else host
+            if ref.netloc and ref.netloc != host:
+                url_host = host
+            path = routed_path
+            if not base_path and not public_path:
+                ref_path = ref.path or "/"
+                if ref_path and ref_path.startswith("/"):
+                    path = sanitize_base_path(ref_path)
+            control_url = f"{proto}://{url_host}{path}control"
+    payload = dict(base)
+    payload["controlUrl"] = control_url
+    payload["updatedAt"] = now_ms()
+    return payload
+
+
+def _xml_local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _excel_column_index(ref: str) -> int | None:
+    letters = ""
+    for ch in str(ref or ""):
+        if ch.isalpha():
+            letters += ch
+        else:
+            break
+    if not letters:
+        return None
+    idx = 0
+    for ch in letters.upper():
+        idx = idx * 26 + (ord(ch) - 64)
+    return idx - 1
+
+
+def _excel_column_letter(index: int) -> str:
+    n = int(index) + 1
+    out = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def _excel_number_text(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if re.fullmatch(r"-?\d+\.0+", text):
+        return text.split(".", 1)[0]
+    if re.fullmatch(r"-?\d+(?:\.\d+)?[eE][+-]?\d+", text):
+        try:
+            value = format(Decimal(text), "f")
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
+            return value
+        except (InvalidOperation, ValueError):
+            return text
+    return text
+
+
+def _excel_shared_text(si) -> str:
+    parts: list[str] = []
+
+    def walk(el):
+        for child in el:
+            tag = _xml_local(child.tag)
+            if tag == "rPh":
+                continue
+            if tag == "t":
+                parts.append(child.text or "")
+            else:
+                walk(child)
+
+    walk(si)
+    return "".join(parts)
+
+
+def parse_xlsx_workbook(data: bytes) -> list[dict]:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except Exception:
+        raise ApiError(400, "invalid_excel", "Excel 文件解析失败，请确认文件为 .xlsx 格式")
+    with zf:
+        infos = zf.infolist()
+        if sum(max(0, info.file_size) for info in infos) > MAX_XLSX_UNCOMPRESSED:
+            raise ApiError(400, "excel_too_large", "Excel 文件内容过大")
+        member_map = {info.filename: info for info in infos}
+        lower_map = {name.lower(): name for name in member_map}
+
+        def read_xml(name: str):
+            actual = name if name in member_map else lower_map.get(name.lower())
+            if not actual:
+                return None
+            if member_map[actual].file_size > MAX_XLSX_MEMBER:
+                raise ApiError(400, "excel_too_large", "Excel 工作表内容过大")
+            raw = zf.read(actual)
+            try:
+                return ET.fromstring(raw)
+            except ET.ParseError:
+                raise ApiError(400, "invalid_excel", "Excel 文件解析失败，请确认文件为 .xlsx 格式")
+
+        shared: list[str] = []
+        ss_root = read_xml("xl/sharedStrings.xml")
+        if ss_root is not None:
+            for si in ss_root:
+                if _xml_local(si.tag) == "si":
+                    shared.append(_excel_shared_text(si))
+
+        rel_map: dict[str, str] = {}
+        rels_root = read_xml("xl/_rels/workbook.xml.rels")
+        if rels_root is not None:
+            for rel in rels_root:
+                if _xml_local(rel.tag) != "Relationship":
+                    continue
+                rid = rel.attrib.get("Id", "")
+                target = rel.attrib.get("Target", "")
+                if not rid or not target:
+                    continue
+                target = target.replace("\\", "/")
+                if target.startswith("/"):
+                    resolved = target.lstrip("/")
+                else:
+                    resolved = posixpath.normpath(posixpath.join("xl", target))
+                rel_map[rid] = resolved
+
+        sheet_meta: list[tuple[str, str]] = []
+        wb_root = read_xml("xl/workbook.xml")
+        if wb_root is None:
+            raise ApiError(400, "invalid_excel", "Excel 文件缺少工作簿信息")
+        for el in wb_root.iter():
+            if _xml_local(el.tag) != "sheet":
+                continue
+            name = el.attrib.get("name") or f"工作表{len(sheet_meta) + 1}"
+            rid = ""
+            for key, val in el.attrib.items():
+                if key.endswith("}id") or key in ("r:id", "id"):
+                    rid = val
+                    break
+            target = rel_map.get(rid) or f"xl/worksheets/sheet{len(sheet_meta) + 1}.xml"
+            sheet_meta.append((name, target))
+        if not sheet_meta:
+            sheet_meta = [("Sheet1", "xl/worksheets/sheet1.xml")]
+        if len(sheet_meta) > MAX_EXCEL_SHEETS:
+            raise ApiError(400, "excel_too_many_sheets", f"工作表数量不能超过 {MAX_EXCEL_SHEETS} 个")
+
+        def cell_value(cell, shared_strings: list[str]) -> str:
+            ctype = cell.attrib.get("t", "")
+            if ctype == "inlineStr":
+                parts = [t.text or "" for t in cell.iter() if _xml_local(t.tag) == "t"]
+                return "".join(parts)
+            value = None
+            for child in cell:
+                if _xml_local(child.tag) == "v":
+                    value = child.text
+                    break
+            if value is None:
+                return ""
+            if ctype == "s":
+                try:
+                    idx = int(value)
+                except ValueError:
+                    return ""
+                return shared_strings[idx] if 0 <= idx < len(shared_strings) else ""
+            if ctype == "b":
+                return "TRUE" if value.strip() == "1" else "FALSE"
+            if ctype == "e":
+                return ""
+            if ctype in ("str", "d"):
+                return value
+            return _excel_number_text(value)
+
+        sheets: list[dict] = []
+        for sheet_name, target in sheet_meta:
+            root = read_xml(target)
+            if root is None:
+                continue
+            rows_map: list[dict[int, str]] = []
+            for row_el in root.iter():
+                if _xml_local(row_el.tag) != "row":
+                    continue
+                cells: dict[int, str] = {}
+                next_col = 0
+                for cell in row_el:
+                    if _xml_local(cell.tag) != "c":
+                        continue
+                    idx = _excel_column_index(cell.attrib.get("r", ""))
+                    if idx is None:
+                        idx = next_col
+                    next_col = idx + 1
+                    if idx >= MAX_EXCEL_COLS:
+                        raise ApiError(400, "excel_too_many_columns", f"工作表“{sheet_name}”列数不能超过 {MAX_EXCEL_COLS} 列")
+                    raw = cell_value(cell, shared)
+                    cleaned = " ".join(str(raw).replace("\r", " ").replace("\n", " ").split())
+                    if cleaned:
+                        cells[idx] = cleaned[:MAX_NAME_LENGTH + 200]
+                if not cells:
+                    continue
+                rows_map.append(cells)
+                if len(rows_map) > MAX_EXCEL_ROWS:
+                    raise ApiError(400, "excel_too_many_rows", f"工作表“{sheet_name}”行数不能超过 {MAX_EXCEL_ROWS} 行")
+            if not rows_map:
+                continue
+            col_count = max(max(cells.keys()) + 1 for cells in rows_map)
+            rows = [[cells.get(i, "") for i in range(col_count)] for cells in rows_map]
+            first = rows[0] if rows else []
+            columns = []
+            for i in range(col_count):
+                letter = _excel_column_letter(i)
+                title = first[i] if i < len(first) and first[i] else f"列 {letter}"
+                columns.append({"index": i, "letter": letter, "title": title})
+            sheets.append({
+                "name": sheet_name,
+                "columns": columns,
+                "columnCount": col_count,
+                "rowCount": len(rows),
+                "rows": rows,
+            })
+        if not sheets:
+            raise ApiError(400, "empty_excel", "Excel 中没有可读取的数据")
+        return sheets
 
 
 def initial_state() -> dict:
@@ -613,6 +1060,7 @@ def build_public_state(conn, row) -> dict:
         "title": state["title"],
         "display": state["display"],
         "poolType": pool_type,
+        "localApp": LOCAL_APP_MODE,
         "numbersText": format_pool_text(state),
         "width": max((len(n) for n in numbers), default=0),
         "allowRepeat": allow_repeat,
@@ -1023,12 +1471,12 @@ class LotteryHandler(BaseHTTPRequestHandler):
     def send_error_json(self, status: int, code: str, message: str):
         self.send_json(status, {"ok": False, "error": {"code": code, "message": message}})
 
-    def read_json(self) -> dict:
+    def read_json(self, max_bytes: int = MAX_BODY_BYTES) -> dict:
         try:
             length = int(self.headers.get("Content-Length", "0") or "0")
         except ValueError:
             raise ApiError(400, "bad_request", "请求格式不正确")
-        if length > MAX_BODY_BYTES:
+        if length > max_bytes:
             raise ApiError(413, "too_large", "请求内容过大")
         if length <= 0:
             return {}
@@ -1105,6 +1553,11 @@ class LotteryHandler(BaseHTTPRequestHandler):
             if path == "/api/health":
                 self.send_json(200, {"ok": True, "time": now_ms(), "version": ASSET_VERSION})
                 return
+            if path == "/api/network":
+                base_path = (query.get("base") or [""])[0]
+                public_path = self.headers.get("X-Forwarded-Prefix", "") or ""
+                self.send_json(200, {"ok": True, **build_network_payload(self.headers, base_path, public_path)})
+                return
 
             match = SESSION_ROUTE_RE.fullmatch(path)
             if match:
@@ -1143,6 +1596,29 @@ class LotteryHandler(BaseHTTPRequestHandler):
             if path == "/api/sessions":
                 self.read_json()
                 self.send_json(201, {"ok": True, **create_session()})
+                return
+
+            if path == "/api/import/excel":
+                body = self.read_json(max_bytes=MAX_IMPORT_BODY_BYTES)
+                data_b64 = body.get("dataBase64")
+                if not isinstance(data_b64, str) or not data_b64.strip():
+                    raise ApiError(400, "missing_excel", "请选择 Excel 文件")
+                try:
+                    raw = base64.b64decode("".join(data_b64.split()), validate=True)
+                except Exception:
+                    raise ApiError(400, "invalid_excel", "Excel 文件解析失败，请确认文件为 .xlsx 格式")
+                if len(raw) > MAX_EXCEL_BYTES:
+                    raise ApiError(413, "excel_too_large", "Excel 文件不能超过 2 MB")
+                if raw.startswith(b"\xd0\xcf\x11\xe0"):
+                    raise ApiError(400, "excel_legacy_unsupported", "暂不支持旧版 .xls，请另存为 .xlsx 后导入")
+                if not zipfile.is_zipfile(io.BytesIO(raw)):
+                    raise ApiError(400, "invalid_excel", "Excel 文件解析失败，请确认文件为 .xlsx 格式")
+                sheets = parse_xlsx_workbook(raw)
+                self.send_json(200, {
+                    "ok": True,
+                    "filename": str(body.get("filename") or ""),
+                    "sheets": sheets,
+                })
                 return
 
             if path == "/api/pair":

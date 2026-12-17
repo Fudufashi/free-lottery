@@ -79,6 +79,17 @@
     confirmTitle: $('confirmTitle'),
     confirmText: $('confirmText'),
     confirmOk: $('confirmOk'),
+    excelDialog: $('excelDialog'),
+    excelMeta: $('excelMeta'),
+    excelSheetField: $('excelSheetField'),
+    excelSheetSelect: $('excelSheetSelect'),
+    excelColumnSelect: $('excelColumnSelect'),
+    excelHeaderSwitch: $('excelHeaderSwitch'),
+    excelCount: $('excelCount'),
+    excelPreview: $('excelPreview'),
+    excelError: $('excelError'),
+    excelCancelBtn: $('excelCancelBtn'),
+    excelApplyBtn: $('excelApplyBtn'),
   };
 
   let auth = loadAuth();
@@ -107,6 +118,11 @@
   let statePollBusy = false;
   let syncWatchStarted = false;
   let dialogAction = null;
+  let excelImportBusy = false;
+  let excelWorkbook = null;
+  let excelSheetIndex = 0;
+  let excelUseHeader = true;
+  let excelColumnIndex = 0;
 
   const DISPLAY_DEFAULTS = {
     texts: {
@@ -158,6 +174,9 @@
       statDrawn: true,
       recent: true,
       fullscreen: true,
+      connectWifi: false,
+      connectIp: false,
+      connectQr: false,
     },
   };
 
@@ -237,6 +256,9 @@
     { key: 'statDrawn', label: '已抽统计' },
     { key: 'recent', label: '最近中奖' },
     { key: 'fullscreen', label: '全屏按钮' },
+    { key: 'connectWifi', label: '大屏 WiFi 名称' },
+    { key: 'connectIp', label: '大屏 IP 地址' },
+    { key: 'connectQr', label: '大屏扫码二维码' },
   ];
 
   const customRefs = {
@@ -291,8 +313,18 @@
     return { texts, colors, visibility };
   }
 
+  function defaultDisplayForState() {
+    const base = cloneDisplay(DISPLAY_DEFAULTS);
+    if (state && state.localApp) {
+      base.visibility.connectWifi = true;
+      base.visibility.connectIp = true;
+      base.visibility.connectQr = true;
+    }
+    return base;
+  }
+
   function hasCustomDisplay(display) {
-    return JSON.stringify(normalizeClientDisplay(display)) !== JSON.stringify(DISPLAY_DEFAULTS);
+    return JSON.stringify(normalizeClientDisplay(display)) !== JSON.stringify(defaultDisplayForState());
   }
 
   function buildCustomControls() {
@@ -1634,10 +1666,192 @@
     toast(`${sourceLabel} ${names.length} 个姓名，保存名单后生效`);
   }
 
+  function readFileAsBase64(file) {
+    return file.arrayBuffer().then((buf) => {
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    });
+  }
+
+  function dedupeNameItems(items) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of items) {
+      const name = String(raw ?? '').trim().replace(/\s+/g, ' ');
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    return out;
+  }
+
+  function excelSheetAutoHeader(sheet) {
+    const rows = (sheet && sheet.rows) || [];
+    if (!rows.length) return false;
+    return rows[0].some((cell) => NAME_HEADERS.has(String(cell || '').trim().toLowerCase()));
+  }
+
+  function excelFindNameColumn(sheet, useHeader) {
+    if (!sheet || !sheet.columnCount) return 0;
+    if (useHeader) {
+      const first = (sheet.rows && sheet.rows[0]) || [];
+      for (let i = 0; i < sheet.columnCount; i += 1) {
+        if (NAME_HEADERS.has(String(first[i] || '').trim().toLowerCase())) return i;
+      }
+    }
+    return 0;
+  }
+
+  function excelColumnLabel(sheet, index, useHeader) {
+    const letter = String.fromCharCode(65 + index);
+    const first = (sheet.rows && sheet.rows[0]) || [];
+    const title = useHeader && first[index] ? String(first[index]).trim() : '';
+    return title ? `${letter} · ${title}` : `列 ${letter}`;
+  }
+
+  function excelColumnNames(sheet, useHeader, columnIndex) {
+    if (!sheet || columnIndex < 0 || columnIndex >= sheet.columnCount) return [];
+    const rows = (sheet.rows || []).slice(useHeader ? 1 : 0);
+    return dedupeNameItems(rows.map((row) => row[columnIndex] || ''));
+  }
+
+  function renderExcelDialog() {
+    if (!excelWorkbook || !excelWorkbook.length) return;
+    const sheet = excelWorkbook[excelSheetIndex];
+    if (!sheet) return;
+    dom.excelSheetSelect.innerHTML = '';
+    excelWorkbook.forEach((item, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = item.name || `工作表${idx + 1}`;
+      dom.excelSheetSelect.appendChild(opt);
+    });
+    dom.excelSheetSelect.value = String(excelSheetIndex);
+    dom.excelSheetField.hidden = excelWorkbook.length <= 1;
+    dom.excelMeta.textContent = `识别到 ${sheet.columnCount} 列`;
+    dom.excelHeaderSwitch.setAttribute('aria-checked', String(excelUseHeader));
+    if (excelColumnIndex >= sheet.columnCount) excelColumnIndex = 0;
+    dom.excelColumnSelect.innerHTML = '';
+    for (let i = 0; i < sheet.columnCount; i += 1) {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = excelColumnLabel(sheet, i, excelUseHeader);
+      dom.excelColumnSelect.appendChild(opt);
+    }
+    dom.excelColumnSelect.value = String(excelColumnIndex);
+    const names = excelColumnNames(sheet, excelUseHeader, excelColumnIndex);
+    dom.excelCount.textContent = names.length ? `共 ${names.length} 个姓名` : '暂无姓名';
+    if (names.length) {
+      const preview = names.slice(0, 6).join('、');
+      dom.excelPreview.textContent = names.length > 6 ? `${preview} 等` : preview;
+      dom.excelPreview.classList.remove('is-empty');
+    } else {
+      dom.excelPreview.textContent = '所选列没有姓名';
+      dom.excelPreview.classList.add('is-empty');
+    }
+    let error = '';
+    if (!names.length) error = '所选列没有姓名';
+    else if (names.length > 5000) error = '姓名不能超过 5000 个';
+    dom.excelError.textContent = error;
+    dom.excelError.hidden = !error;
+    dom.excelApplyBtn.disabled = Boolean(error);
+  }
+
+  function openExcelSheet(index) {
+    if (!excelWorkbook || !excelWorkbook[index]) return;
+    excelSheetIndex = index;
+    const sheet = excelWorkbook[index];
+    excelUseHeader = excelSheetAutoHeader(sheet);
+    excelColumnIndex = excelFindNameColumn(sheet, excelUseHeader);
+    renderExcelDialog();
+  }
+
+  function openExcelPicker(sheets) {
+    if (!Array.isArray(sheets) || !sheets.length) {
+      toast('Excel 中没有可读取的数据');
+      return;
+    }
+    excelWorkbook = sheets;
+    let startIndex = 0;
+    for (let i = 0; i < sheets.length; i += 1) {
+      const autoHeader = excelSheetAutoHeader(sheets[i]);
+      if (autoHeader && excelFindNameColumn(sheets[i], true) !== -1) { startIndex = i; break; }
+    }
+    if (typeof dom.excelDialog.showModal === 'function') {
+      openExcelSheet(startIndex);
+      dom.excelDialog.showModal();
+    } else {
+      const sheet = sheets[startIndex];
+      const useHeader = excelSheetAutoHeader(sheet);
+      const col = excelFindNameColumn(sheet, useHeader);
+      const names = excelColumnNames(sheet, useHeader, col);
+      if (names.length) applyNamesDraft(names, '已读取');
+      else toast('所选列没有姓名');
+    }
+  }
+
+  function closeExcelPicker() {
+    if (dom.excelDialog.open && typeof dom.excelDialog.close === 'function') dom.excelDialog.close();
+  }
+
+  function applyExcelSelection() {
+    if (!excelWorkbook) return;
+    const sheet = excelWorkbook[excelSheetIndex];
+    if (!sheet) return;
+    const names = excelColumnNames(sheet, excelUseHeader, excelColumnIndex);
+    if (!names.length) {
+      dom.excelError.textContent = '所选列没有姓名';
+      dom.excelError.hidden = false;
+      dom.excelApplyBtn.disabled = true;
+      return;
+    }
+    if (names.length > 5000) {
+      dom.excelError.textContent = '姓名不能超过 5000 个';
+      dom.excelError.hidden = false;
+      dom.excelApplyBtn.disabled = true;
+      return;
+    }
+    closeExcelPicker();
+    applyNamesDraft(names, '已读取');
+  }
+
+  async function importExcelFile(file) {
+    if (!state || !connected || busy || settingsBusy || state.phase === 'rolling' || excelImportBusy) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast('Excel 文件不能超过 2 MB');
+      return;
+    }
+    excelImportBusy = true;
+    updateControls();
+    try {
+      const dataBase64 = await readFileAsBase64(file);
+      const data = await api('import/excel', {
+        method: 'POST',
+        body: { filename: file.name, dataBase64 },
+        timeoutMs: 20000,
+      });
+      openExcelPicker(data && data.sheets);
+    } catch (err) {
+      toast(err.message || 'Excel 文件解析失败，请重试');
+    } finally {
+      excelImportBusy = false;
+      updateControls();
+    }
+  }
+
   async function importNamesFile(file) {
     if (!state || !file || !connected || busy || settingsBusy || state.phase === 'rolling') return;
     if (file.size > 2 * 1024 * 1024) {
       toast('名单文件不能超过 2 MB');
+      return;
+    }
+    if (/\.(xlsx|xlsm|xls)$/i.test(file.name) || /spreadsheet|excel/i.test(file.type || '')) {
+      await importExcelFile(file);
       return;
     }
     try {
@@ -1806,7 +2020,7 @@
     dom.modeSequential.disabled = lockSettings;
     dom.poolTypeNumber.disabled = lockSettings;
     dom.poolTypeName.disabled = lockSettings;
-    dom.importNamesBtn.disabled = lockSettings;
+    dom.importNamesBtn.disabled = lockSettings || excelImportBusy;
     dom.pasteNamesBtn.disabled = lockSettings;
     dom.numbersInput.disabled = lockSettings;
     dom.quickStart.disabled = lockSettings;
@@ -2082,7 +2296,7 @@
 
   function resetCustomDraft() {
     if (!state || !connected || settingsBusy || busy || state.phase === 'rolling') return;
-    customDraft = cloneDisplay(DISPLAY_DEFAULTS);
+    customDraft = defaultDisplayForState();
     renderCustomInputs();
     refreshCustomDirty();
     updateCustomMeta();
@@ -2255,6 +2469,32 @@
       const file = dom.namesFileInput.files && dom.namesFileInput.files[0];
       dom.namesFileInput.value = '';
       if (file) importNamesFile(file);
+    });
+    dom.excelSheetSelect.addEventListener('change', () => {
+      const idx = Number(dom.excelSheetSelect.value);
+      if (Number.isInteger(idx)) openExcelSheet(idx);
+    });
+    dom.excelColumnSelect.addEventListener('change', () => {
+      const idx = Number(dom.excelColumnSelect.value);
+      if (Number.isInteger(idx)) {
+        excelColumnIndex = idx;
+        renderExcelDialog();
+      }
+    });
+    dom.excelHeaderSwitch.addEventListener('click', () => {
+      if (!excelWorkbook) return;
+      excelUseHeader = !excelUseHeader;
+      renderExcelDialog();
+    });
+    dom.excelCancelBtn.addEventListener('click', closeExcelPicker);
+    dom.excelApplyBtn.addEventListener('click', applyExcelSelection);
+    dom.excelDialog.addEventListener('close', () => { excelWorkbook = null; });
+    dom.excelDialog.addEventListener('click', (ev) => {
+      if (ev.target !== dom.excelDialog) return;
+      const rect = dom.excelDialog.getBoundingClientRect();
+      const outside = ev.clientX < rect.left || ev.clientX > rect.right
+        || ev.clientY < rect.top || ev.clientY > rect.bottom;
+      if (outside) closeExcelPicker();
     });
     dom.pasteNamesBtn.addEventListener('click', pasteNamesFromClipboard);
 

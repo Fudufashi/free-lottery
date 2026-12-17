@@ -27,12 +27,30 @@
         <h1 id="eventTitle">幸运抽奖</h1>
       </div>
 
-      <div class="pair-block" id="pairBlock" aria-label="手机配对">
-        <div class="pair-eyebrow" id="pairEyebrow">手机配对码</div>
-        <div class="pair-code" id="pairCode">··· ···</div>
-        <div class="pair-meta">
-          <span id="pairPath"></span>
-          <span class="pair-state"><i class="dot off" id="pairDot"></i><span id="pairStatus">等待配对</span></span>
+      <div class="top-actions">
+        <div class="pair-block" id="pairBlock" aria-label="手机配对">
+          <div class="pair-eyebrow" id="pairEyebrow">手机配对码</div>
+          <div class="pair-code" id="pairCode">··· ···</div>
+          <div class="pair-meta">
+            <span id="pairPath"></span>
+            <span class="pair-state"><i class="dot off" id="pairDot"></i><span id="pairStatus">等待配对</span></span>
+          </div>
+        </div>
+        <div class="connect-card" id="connectCard" hidden aria-label="手机访问信息">
+          <div class="connect-info" id="connectInfo">
+            <div class="connect-row" id="connectWifiRow">
+              <span class="connect-key">WiFi</span>
+              <span class="connect-val" id="connectWifi">未连接</span>
+            </div>
+            <div class="connect-row" id="connectIpRow">
+              <span class="connect-key">IP</span>
+              <span class="connect-val" id="connectIp">—</span>
+            </div>
+          </div>
+          <div class="connect-qr" id="connectQrWrap">
+            <div class="connect-qr-box" id="connectQr" role="img" aria-label="手机扫码打开控制端"></div>
+            <span class="connect-qr-label">手机扫码控制</span>
+          </div>
         </div>
       </div>
     </header>
@@ -73,6 +91,7 @@
   </div>
 
   <div class="conn-toast" id="connToast" hidden>连接中断，正在重新连接</div>
+  <script src="assets/qrcode.js"></script>
   <script src="assets/screen.js"></script>
 </body>
 </html>

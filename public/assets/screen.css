@@ -185,6 +185,16 @@ body.phase-revealed .ambient-glow {
   color: var(--ink);
 }
 
+.top-actions {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: clamp(10px, 1vw, 16px);
+  min-width: 0;
+}
+
 .pair-block {
   flex: none;
   display: flex;
@@ -203,10 +213,104 @@ body.phase-revealed .ambient-glow {
 }
 
 .pair-block.is-gone {
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(-6px) scale(0.97);
-  pointer-events: none;
+  display: none;
+}
+
+.connect-card {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: clamp(12px, 1vw, 16px);
+  padding: clamp(10px, 0.9vw, 13px) clamp(11px, 0.95vw, 14px) clamp(10px, 0.9vw, 13px) clamp(14px, 1.2vw, 18px);
+  border: 1px solid rgba(var(--panel-ink-rgb), 0.06);
+  border-radius: 24px;
+  background: rgba(var(--surface-rgb), 0.9);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.075), 0 2px 8px rgba(0, 0, 0, 0.035),
+    inset 0 1px 0 rgba(var(--surface-rgb), 0.9);
+  -webkit-backdrop-filter: blur(24px) saturate(120%);
+  backdrop-filter: blur(24px) saturate(120%);
+  color: var(--panel-ink);
+}
+
+.connect-card[hidden],
+.connect-info[hidden],
+.connect-row[hidden],
+.connect-qr[hidden] {
+  display: none !important;
+}
+
+.connect-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  min-width: 0;
+}
+
+.connect-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.connect-key {
+  flex: none;
+  font-size: clamp(10px, 0.68vw, 12px);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--panel-muted);
+}
+
+.connect-val {
+  max-width: clamp(120px, 12.5vw, 192px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(13px, 0.95vw, 16px);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--panel-ink);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.connect-qr {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.connect-qr-box {
+  box-sizing: border-box;
+  width: clamp(84px, 7vw, 112px);
+  aspect-ratio: 1;
+  padding: 5px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.connect-qr-box svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.connect-qr-label {
+  font-size: clamp(10px, 0.65vw, 11px);
+  line-height: 1.2;
+  color: var(--panel-muted);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .pair-eyebrow {
@@ -620,6 +724,26 @@ body.phase-revealed .hero-sub {
   .pair-block {
     padding: 10px 14px;
     border-radius: 18px;
+  }
+
+  .top-actions {
+    gap: 8px;
+  }
+
+  .connect-card {
+    gap: 10px;
+    padding: 8px 10px 8px 12px;
+    border-radius: 18px;
+  }
+
+  .connect-qr-box {
+    width: 68px;
+    border-radius: 12px;
+  }
+
+  .connect-val {
+    max-width: 96px;
+    font-size: 11px;
   }
 
   .pair-eyebrow {

@@ -141,7 +141,7 @@
           <div class="names-actions" id="namesActions" hidden>
             <button class="btn btn-secondary" id="importNamesBtn" type="button">导入名单</button>
             <button class="btn btn-secondary" id="pasteNamesBtn" type="button">粘贴</button>
-            <input id="namesFileInput" type="file" accept=".txt,.csv,text/plain,text/csv" hidden>
+            <input id="namesFileInput" type="file" accept=".txt,.csv,.xlsx,.xlsm,.xls,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
           </div>
           <textarea
             id="numbersInput"
@@ -272,6 +272,41 @@
         <button class="btn btn-primary" value="confirm" id="confirmOk">确认重置</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="excel-dialog" id="excelDialog" aria-labelledby="excelDialogTitle">
+    <div class="excel-panel">
+      <div class="excel-head">
+        <h2 id="excelDialogTitle">选择姓名列</h2>
+        <span class="excel-meta" id="excelMeta"></span>
+      </div>
+      <div class="excel-fields">
+        <label class="excel-field" id="excelSheetField" for="excelSheetSelect">
+          <span>工作表</span>
+          <select id="excelSheetSelect"></select>
+        </label>
+        <label class="excel-field" for="excelColumnSelect">
+          <span>列标题</span>
+          <select id="excelColumnSelect"></select>
+        </label>
+        <div class="excel-switch-row">
+          <span>首行是表头</span>
+          <button class="switch" id="excelHeaderSwitch" type="button" role="switch" aria-checked="true" aria-label="首行是表头"><span></span></button>
+        </div>
+      </div>
+      <div class="excel-preview">
+        <div class="excel-preview-head">
+          <span>姓名预览</span>
+          <span id="excelCount"></span>
+        </div>
+        <div class="excel-preview-list" id="excelPreview"></div>
+      </div>
+      <p class="form-error" id="excelError" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-secondary" id="excelCancelBtn" type="button">取消</button>
+        <button class="btn btn-primary" id="excelApplyBtn" type="button" disabled>使用此列</button>
+      </div>
+    </div>
   </dialog>
 
   <script src="assets/control.js"></script>
