@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="asset-version" content="__ASSET_VERSION__">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>抽奖控制台</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/control.css">
+</head>
+<body>
+  <div class="app">
+    <!-- ===== 配对视图 ===== -->
+    <section class="pair-view" id="pairView">
+      <div class="pair-brand">
+        <span class="brand">Free lottery</span>
+        <span class="brand-sub">免费大屏随机抽奖</span>
+      </div>
+
+      <div class="pair-card">
+        <p class="eyebrow">LUCKY DRAW</p>
+        <h1>抽奖控制台</h1>
+        <form id="pairForm" novalidate>
+          <label class="field-label" for="pairInput">配对码</label>
+          <input
+            id="pairInput"
+            class="code-input"
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="6"
+            autocomplete="one-time-code"
+            placeholder="000000"
+            aria-describedby="pairError"
+          >
+          <p class="form-error" id="pairError" role="alert" hidden></p>
+          <button class="btn btn-primary btn-block" id="pairBtn" type="submit">连接大屏</button>
+        </form>
+      </div>
+
+      <section class="pair-history-card" id="pairHistory" aria-label="历史记录">
+        <div class="pair-history-head">
+          <h2>历史记录</h2>
+          <div class="pair-history-tools">
+            <span class="pair-history-meta" id="pairHistoryMeta">0 条</span>
+            <button class="text-btn pair-history-clear" id="pairHistoryClear" type="button" hidden>清空</button>
+          </div>
+        </div>
+        <div class="history-empty pair-history-empty" id="pairHistoryEmpty">暂无历史记录</div>
+        <ol class="history-list pair-history-list" id="pairHistoryList" hidden></ol>
+      </section>
+
+      <p class="pair-foot">Free lottery · 免费大屏随机抽奖</p>
+    </section>
+
+    <!-- ===== 控制台视图 ===== -->
+    <section class="console-view" id="consoleView" hidden>
+      <header class="console-head">
+        <div class="head-title">
+          <p class="eyebrow">LUCKY DRAW</p>
+          <h1 id="consoleTitle">抽奖控制台</h1>
+        </div>
+        <div class="head-actions">
+          <span class="conn-chip" id="connChip"><i></i><span id="connText">已连接</span></span>
+          <button class="text-btn" id="unpairBtn" type="button">退出配对</button>
+        </div>
+      </header>
+
+      <main class="console-main">
+        <section class="share-card" id="shareCard" aria-label="手机配对码">
+          <div class="share-main">
+            <span class="share-label">手机配对码</span>
+            <span class="share-code" id="shareCode">··· ···</span>
+          </div>
+          <div class="share-side">
+            <span class="share-count" id="shareCount">1 台已连接</span>
+            <button class="text-btn share-copy" id="copyCodeBtn" type="button">复制</button>
+          </div>
+        </section>
+
+        <section class="stage-card" id="stageCard" data-phase="idle">
+          <div class="stage-head">
+            <span class="stage-status"><i class="status-dot"></i><span id="stageStatus">待抽奖</span></span>
+            <span class="stage-meta" id="stageMeta">号码池 0 · 剩余 0</span>
+          </div>
+
+          <div class="stage-number-wrap">
+            <div class="stage-grid" id="stageGrid" hidden></div>
+            <div class="stage-number is-muted" id="stageNumber">· · ·</div>
+            <div class="stage-caption" id="stageCaption">等待号码池设置</div>
+          </div>
+
+          <button class="draw-btn" id="drawBtn" type="button" disabled>
+            <span id="drawBtnText">开始抽奖</span>
+          </button>
+        </section>
+
+        <section class="card numbers-card">
+          <div class="card-head">
+            <h2>号码设置</h2>
+            <span class="card-meta" id="numbersMeta">0 个号码</span>
+          </div>
+          <form class="quick-form" id="quickForm" novalidate>
+            <label class="quick-field" for="quickStart">
+              <span class="quick-label">起始号码</span>
+              <input
+                class="quick-input"
+                id="quickStart"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                maxlength="12"
+                autocomplete="off"
+                placeholder="001"
+              >
+            </label>
+            <span class="quick-sep" aria-hidden="true">至</span>
+            <label class="quick-field" for="quickEnd">
+              <span class="quick-label">结束号码</span>
+              <input
+                class="quick-input"
+                id="quickEnd"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                maxlength="12"
+                autocomplete="off"
+                placeholder="100"
+              >
+            </label>
+            <button class="quick-btn" id="quickGenerateBtn" type="submit">生成</button>
+          </form>
+          <p class="form-error quick-error" id="quickError" role="alert" hidden></p>
+          <textarea
+            id="numbersInput"
+            class="numbers-input"
+            rows="5"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            placeholder="001-100，或每行一个号码"
+            aria-label="号码池"
+          ></textarea>
+          <p class="form-error" id="numbersError" role="alert" hidden></p>
+          <button class="btn btn-secondary btn-block" id="saveNumbersBtn" type="button" disabled>保存号码</button>
+        </section>
+
+        <section class="card rules-card">
+          <div class="rule-row">
+            <div class="toggle-copy">
+              <span class="toggle-title">抽奖方式</span>
+              <span class="toggle-state" id="modeState">一起全部抽奖</span>
+            </div>
+            <div class="mode-switch" role="radiogroup" aria-label="抽奖方式">
+              <button class="mode-option" id="modeTogether" type="button" role="radio" aria-checked="true">一起抽</button>
+              <button class="mode-option" id="modeSequential" type="button" role="radio" aria-checked="false">挨个抽</button>
+            </div>
+          </div>
+          <div class="rule-divider" aria-hidden="true"></div>
+          <div class="rule-row">
+            <div class="toggle-copy">
+              <span class="toggle-title">每次抽取数量</span>
+              <span class="toggle-state" id="batchState">单号抽取</span>
+            </div>
+            <div class="stepper" role="group" aria-label="每次抽取数量">
+              <button class="stepper-btn" id="batchMinus" type="button" aria-label="减少抽取数量">−</button>
+              <span class="stepper-value" id="batchValue" aria-live="polite">1</span>
+              <button class="stepper-btn" id="batchPlus" type="button" aria-label="增加抽取数量">+</button>
+            </div>
+          </div>
+          <div class="rule-divider" aria-hidden="true"></div>
+          <div class="rule-row">
+            <div class="toggle-copy">
+              <span class="toggle-title">允许重复中奖</span>
+              <span class="toggle-state" id="repeatState">已关闭</span>
+            </div>
+            <button
+              class="switch"
+              id="repeatSwitch"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              aria-label="允许重复中奖"
+            ><span></span></button>
+          </div>
+        </section>
+
+        <section class="card custom-card" id="customCard">
+          <div class="card-head">
+            <h2>大屏自定义</h2>
+            <span class="card-meta" id="customMeta">默认样式</span>
+          </div>
+          <details class="custom-section" open>
+            <summary>顶部信息</summary>
+            <div class="custom-body">
+              <div class="field-grid" id="customTopFields"></div>
+            </div>
+          </details>
+          <details class="custom-section">
+            <summary>待机文案</summary>
+            <div class="custom-body">
+              <div class="field-grid" id="customIdleFields"></div>
+            </div>
+          </details>
+          <details class="custom-section">
+            <summary>抽取文案</summary>
+            <div class="custom-body">
+              <div class="field-grid" id="customDrawFields"></div>
+              <p class="custom-hint">副标可使用 {round} 与 {count} 占位符</p>
+            </div>
+          </details>
+          <details class="custom-section">
+            <summary>信息标签</summary>
+            <div class="custom-body">
+              <div class="field-grid" id="customLabelFields"></div>
+            </div>
+          </details>
+          <details class="custom-section">
+            <summary>颜色与背景</summary>
+            <div class="custom-body">
+              <div class="color-list" id="customColorFields"></div>
+            </div>
+          </details>
+          <details class="custom-section">
+            <summary>显示信息</summary>
+            <div class="custom-body">
+              <div class="vis-list" id="customVisFields"></div>
+            </div>
+          </details>
+          <div class="custom-actions">
+            <button class="btn btn-secondary" id="resetCustomBtn" type="button">恢复默认</button>
+            <button class="btn btn-primary" id="saveCustomBtn" type="button" disabled>保存大屏设置</button>
+          </div>
+        </section>
+
+        <section class="card history-card">
+          <div class="card-head">
+            <h2>中奖记录</h2>
+            <span class="card-meta" id="historyMeta">0 条</span>
+          </div>
+          <div class="history-empty" id="historyEmpty">暂无中奖记录</div>
+          <ol class="history-list" id="historyList"></ol>
+          <div class="history-actions">
+            <button class="btn btn-quiet" id="undoBtn" type="button" disabled>撤销上次</button>
+            <button class="btn btn-quiet btn-danger-text" id="resetBtn" type="button" disabled>重置本轮</button>
+          </div>
+        </section>
+      </main>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog class="confirm-dialog" id="confirmDialog">
+    <form method="dialog">
+      <h2 id="confirmTitle">重置本轮？</h2>
+      <p id="confirmText">中奖记录将被清空，号码池保持不变。</p>
+      <div class="dialog-actions">
+        <button class="btn btn-secondary" value="cancel">取消</button>
+        <button class="btn btn-primary" value="confirm" id="confirmOk">确认重置</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="assets/control.js"></script>
+</body>
+</html>

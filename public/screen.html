@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="asset-version" content="__ASSET_VERSION__">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>幸运抽奖 · 大屏</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/screen.css">
+</head>
+<body class="phase-idle">
+  <div class="ambient" aria-hidden="true">
+    <div class="ambient-glow"></div>
+    <div class="ambient-vignette"></div>
+  </div>
+  <canvas id="confetti" class="confetti" aria-hidden="true"></canvas>
+
+  <div class="stage">
+    <header class="topbar">
+      <div class="event-head">
+        <div class="brand-line" id="brandLine">
+          <span class="brand" id="brandName">Free lottery</span>
+          <span class="brand-sep" id="brandSep"></span>
+          <span class="brand-sub" id="brandSub">免费大屏随机抽奖</span>
+        </div>
+        <h1 id="eventTitle">幸运抽奖</h1>
+      </div>
+
+      <div class="pair-block" id="pairBlock" aria-label="手机配对">
+        <div class="pair-eyebrow" id="pairEyebrow">手机配对码</div>
+        <div class="pair-code" id="pairCode">··· ···</div>
+        <div class="pair-meta">
+          <span id="pairPath"></span>
+          <span class="pair-state"><i class="dot off" id="pairDot"></i><span id="pairStatus">等待配对</span></span>
+        </div>
+      </div>
+    </header>
+
+    <main class="center">
+      <div class="eyebrow" id="heroEyebrow">等待开始</div>
+      <div class="number-stage" id="numberStage" aria-hidden="true">
+        <div class="idle-view" id="idleView">等待号码</div>
+        <canvas class="stage-canvas" id="stageCanvas" hidden aria-hidden="true"></canvas>
+      </div>
+      <div class="hero-sub" id="heroSub">请在手机端录入号码池</div>
+      <p class="sr-only" id="srStatus" aria-live="polite"></p>
+    </main>
+
+    <footer class="bottombar">
+      <div class="stats" id="statsWrap">
+        <div class="stat" id="statItemPool">
+          <span class="stat-label" id="statPoolLabel">号码池</span>
+          <span class="stat-value" id="statPool">0</span>
+        </div>
+        <div class="stat" id="statItemRemain">
+          <span class="stat-label" id="statRemainLabel">剩余</span>
+          <span class="stat-value" id="statRemain">0</span>
+        </div>
+        <div class="stat" id="statItemDrawn">
+          <span class="stat-label" id="statDrawnLabel">已抽</span>
+          <span class="stat-value" id="statDrawn">0</span>
+        </div>
+      </div>
+
+      <div class="recent" id="recentWrap" hidden>
+        <span class="recent-label" id="recentLabel">最近中奖</span>
+        <div class="recent-list" id="recentList"></div>
+      </div>
+
+      <button class="fullscreen-btn" id="fullscreenBtn" type="button">全屏</button>
+    </footer>
+  </div>
+
+  <div class="conn-toast" id="connToast" hidden>连接中断，正在重新连接</div>
+  <script src="assets/screen.js"></script>
+</body>
+</html>
