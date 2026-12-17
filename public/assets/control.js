@@ -41,6 +41,13 @@
     drawBtn: $('drawBtn'),
     drawBtnText: $('drawBtnText'),
     numbersMeta: $('numbersMeta'),
+    poolTitle: $('poolTitle'),
+    poolTypeNumber: $('poolTypeNumber'),
+    poolTypeName: $('poolTypeName'),
+    namesActions: $('namesActions'),
+    importNamesBtn: $('importNamesBtn'),
+    pasteNamesBtn: $('pasteNamesBtn'),
+    namesFileInput: $('namesFileInput'),
     quickForm: $('quickForm'),
     quickStart: $('quickStart'),
     quickEnd: $('quickEnd'),
@@ -84,6 +91,8 @@
   let pairBusy = false;
   let unpairBusy = false;
   let numbersDirty = false;
+  let poolTypeDraft = 'number';
+  let poolDrafts = { number: null, name: null };
   let syncedNumbersText = null;
   let customDraft = null;
   let customDirty = false;
@@ -506,9 +515,25 @@
   customDraft = normalizeClientDisplay(null);
 
   /* ===== 存储 ===== */
+  function readStorageWithLegacy(key, suffix) {
+    try {
+      const current = localStorage.getItem(key);
+      if (current !== null) return current;
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const other = localStorage.key(i);
+        if (!other || other === key || !other.endsWith(suffix)) continue;
+        const legacy = localStorage.getItem(other);
+        if (legacy === null) continue;
+        localStorage.setItem(key, legacy);
+        return legacy;
+      }
+    } catch (err) { /* ignore */ }
+    return null;
+  }
+
   function loadAuth() {
     try {
-      const obj = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+      const obj = JSON.parse(readStorageWithLegacy(STORE_KEY, '_lottery_control_v1') || 'null');
       if (obj && obj.sessionId && obj.token) return obj;
     } catch (err) { /* ignore */ }
     return null;
@@ -530,7 +555,7 @@
 
   function loadArchive() {
     try {
-      const obj = JSON.parse(localStorage.getItem(HISTORY_KEY) || 'null');
+      const obj = JSON.parse(readStorageWithLegacy(HISTORY_KEY, '_lottery_history_v1') || 'null');
       if (obj && Array.isArray(obj.entries)) {
         const entries = obj.entries.filter((e) => (
           e && typeof e.key === 'string' && typeof e.number === 'string'
@@ -984,7 +1009,12 @@
 
     document.title = `${next.title || '幸运抽奖'} · 控制台`;
     dom.stageCard.dataset.phase = next.phase;
-    dom.stageMeta.textContent = `号码池 ${next.poolCount} · 剩余 ${next.eligibleCount}`;
+    const isNamePool = next.poolType === 'name';
+    const statePoolType = isNamePool ? 'name' : 'number';
+    const unitLabel = isNamePool ? '姓名' : '号码';
+    const poolLabel = isNamePool ? '名单池' : '号码池';
+    const nameCtx = isNamePool ? getNameContext(next) : null;
+    dom.stageMeta.textContent = `${poolLabel} ${next.poolCount} · 剩余 ${next.eligibleCount}`;
 
     let status = '待抽奖';
     if (next.phase === 'rolling') status = '滚动中';
@@ -997,13 +1027,13 @@
       stopPreview();
       const count = Math.max(1, Number(next.drawCount) || 1);
       const total = sequential ? Math.max(1, Number(next.roundTarget) || count) : count;
-      const width = Math.max(1, Number(next.width) || 3);
+      const width = Math.max(1, Number(next.width) || (isNamePool ? 2 : 3));
       if (total > 1) {
         dom.stageNumber.classList.remove('is-muted', 'is-rolling', 'is-winner');
         const frozen = sequential ? nextCurrent.slice(0, total) : [];
-        const sig = `roll|${next.rollSeq}|${total}|${width}|${sequential ? frozen.join(',') : ''}`;
+        const sig = `roll|${statePoolType}|${next.rollSeq}|${total}|${width}|${sequential ? frozen.join('\u0001') : ''}`;
         if (dom.stageGrid.dataset.sig !== sig || dom.stageGrid.hidden) {
-          buildStageGrid(total, width, 'rolling', frozen);
+          buildStageGrid(total, width, 'rolling', frozen, { isName: isNamePool, nameCtx });
           dom.stageGrid.dataset.sig = sig;
         }
         startGridPreview(width);
@@ -1012,7 +1042,7 @@
             ? `挨个抽取 · 已暂停 ${frozen.length}/${total} 个`
             : `挨个抽取 · 共 ${total} 个`;
         } else {
-          dom.stageCaption.textContent = `同时抽取 ${total} 个号码`;
+          dom.stageCaption.textContent = `同时抽取 ${total} 个${unitLabel}`;
         }
       } else {
         dom.stageGrid.hidden = true;
@@ -1022,8 +1052,14 @@
         dom.stageNumber.hidden = false;
         dom.stageNumber.classList.remove('is-muted', 'is-winner');
         dom.stageNumber.classList.add('is-rolling');
-        applyNumberFont(width);
-        startPreview(width);
+        if (isNamePool) {
+          const template = pickNameTemplate(nameCtx);
+          applyNameFont(templateEm(template, nameCtx.maxEm));
+          startPreview(width, { ctx: nameCtx, template });
+        } else {
+          applyNumberFont(width);
+          startPreview(width);
+        }
         if (sequential) {
           dom.stageCaption.textContent = '挨个抽取 · 1/1 个';
         } else {
@@ -1035,18 +1071,18 @@
       dom.stageNumber.classList.remove('is-rolling', 'is-winner');
       if (next.phase === 'revealed' && nextCurrent.length > 0) {
         if (nextCurrent.length > 1) {
-          const width = Math.max(1, ...nextCurrent.map((n) => n.length));
-          const sig = `final|${next.rollSeq}|${roundOf(next)}|${nextCurrent.join(',')}`;
+          const width = Math.max(1, ...nextCurrent.map((n) => String(n).length));
+          const sig = `final|${statePoolType}|${next.rollSeq}|${roundOf(next)}|${nextCurrent.join('\u0001')}`;
           dom.stageNumber.hidden = true;
           if (dom.stageGrid.dataset.sig !== sig || dom.stageGrid.hidden) {
-            buildStageGrid(nextCurrent.length, width, 'final', nextCurrent);
+            buildStageGrid(nextCurrent.length, width, 'final', nextCurrent, { isName: isNamePool, nameCtx });
             dom.stageGrid.dataset.sig = sig;
           }
           if (sequential) {
             const total = Math.max(nextCurrent.length, Number(next.roundTarget) || 0);
             dom.stageCaption.textContent = `第 ${roundOf(next) || 1} 次抽取 · ${nextCurrent.length}/${total} 个`;
           } else {
-            dom.stageCaption.textContent = `第 ${roundOf(next) || 1} 次抽取 · ${nextCurrent.length} 个号码`;
+            dom.stageCaption.textContent = `第 ${roundOf(next) || 1} 次抽取 · ${nextCurrent.length} 个${unitLabel}`;
           }
         } else {
           const num = sequential ? nextCurrent[nextCurrent.length - 1] : nextCurrent[0];
@@ -1057,7 +1093,8 @@
           dom.stageNumber.hidden = false;
           dom.stageNumber.classList.remove('is-muted');
           dom.stageNumber.textContent = num;
-          applyNumberFont(num.length);
+          if (isNamePool) applyNameFont(nameTextEm(num));
+          else applyNumberFont(num.length);
           if (initial || prevPhase !== 'revealed' || prevCurrent.length !== 1 || prevCurrent[0] !== num || prevRound !== roundOf(next)) {
             dom.stageNumber.classList.remove('is-winner');
             void dom.stageNumber.offsetWidth;
@@ -1079,7 +1116,9 @@
         dom.stageNumber.classList.add('is-muted');
         dom.stageNumber.textContent = '· · ·';
         dom.stageNumber.style.fontSize = '';
-        dom.stageCaption.textContent = next.poolCount === 0 ? '等待号码池设置' : '准备就绪';
+        dom.stageCaption.textContent = next.poolCount === 0
+          ? (isNamePool ? '等待名单设置' : '等待号码池设置')
+          : '准备就绪';
       }
     }
 
@@ -1087,10 +1126,18 @@
     dom.repeatState.textContent = next.allowRepeat ? '已开启' : '已关闭';
 
     if (!numbersDirty) {
+      poolTypeDraft = statePoolType;
+      poolDrafts = { number: null, name: null };
       const text = next.numbersText || '';
       if (dom.numbersInput.value !== text) dom.numbersInput.value = text;
       hideNumbersError();
-      syncQuickFromSaved(text);
+      if (statePoolType === 'number') {
+        syncQuickFromSaved(text);
+      } else {
+        syncedNumbersText = null;
+        hideQuickError();
+      }
+      syncPoolTypeUI();
     }
 
     renderHistory(next.winners || []);
@@ -1153,6 +1200,107 @@
     return out;
   }
 
+  function charKind(ch) {
+    if (/^\s$/.test(ch)) return 'space';
+    if (/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/.test(ch)) return 'han';
+    if (/[A-Za-z]/.test(ch)) return 'latin';
+    return 'other';
+  }
+
+  let nameContextCache = { key: null, value: null };
+  let measureCtx = null;
+  const nameEmCache = new Map();
+
+  function buildNameContext(text) {
+    const names = String(text || '').replace(/\r/g, '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const templates = [];
+    const pools = { han: [], latin: [], other: [] };
+    const seen = { han: new Set(), latin: new Set(), other: new Set() };
+    names.forEach((name) => {
+      const tpl = [];
+      for (const ch of Array.from(name)) {
+        const kind = charKind(ch);
+        if (kind === 'space') {
+          tpl.push({ type: 'space' });
+          continue;
+        }
+        if (pools[kind] && !seen[kind].has(ch)) {
+          seen[kind].add(ch);
+          pools[kind].push(ch);
+        }
+        tpl.push({ type: kind });
+      }
+      if (tpl.length) templates.push(tpl);
+    });
+    const maxEm = { han: 1, latin: 0.68, other: 0.78 };
+    try {
+      if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+      measureCtx.font = `650 100px ${getComputedStyle(document.body).fontFamily || 'sans-serif'}`;
+      ['latin', 'other'].forEach((kind) => {
+        let widest = maxEm[kind];
+        pools[kind].forEach((ch) => {
+          widest = Math.max(widest, measureCtx.measureText(ch).width / 100);
+        });
+        maxEm[kind] = widest;
+      });
+    } catch (err) { /* use fallbacks */ }
+    templates.forEach((tpl) => { tpl.maxEm = templateEm(tpl, maxEm); });
+    return { templates, pools, maxEm };
+  }
+
+  function getNameContext(st) {
+    const text = (st && st.numbersText) || '';
+    if (nameContextCache.key === text && nameContextCache.value) return nameContextCache.value;
+    nameContextCache = { key: text, value: buildNameContext(text) };
+    return nameContextCache.value;
+  }
+
+  function pickNameTemplate(ctx) {
+    if (!ctx || !ctx.templates.length) return null;
+    return ctx.templates[Math.floor(Math.random() * ctx.templates.length)];
+  }
+
+  function randomNameFromTemplate(template, ctx) {
+    if (!template || !ctx) return '';
+    let out = '';
+    for (const part of template) {
+      if (part.type === 'space') { out += ' '; continue; }
+      const pool = ctx.pools[part.type];
+      if (pool && pool.length) out += pool[Math.floor(Math.random() * pool.length)];
+      else out += '·';
+    }
+    return out;
+  }
+
+  function templateEm(template, maxEm) {
+    if (!template || !template.length) return 1;
+    let em = 0;
+    for (const part of template) {
+      if (part.type === 'space') { em += 0.34; continue; }
+      const fallback = part.type === 'han' ? 1 : 0.68;
+      em += (maxEm && maxEm[part.type]) || fallback;
+    }
+    return Math.max(0.6, em);
+  }
+
+  function nameTextEm(text) {
+    const key = String(text || '');
+    if (nameEmCache.has(key)) return nameEmCache.get(key);
+    if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+    const family = getComputedStyle(document.body).fontFamily || 'sans-serif';
+    measureCtx.font = `650 100px ${family}`;
+    const em = Math.max(0.6, measureCtx.measureText(key).width / 100);
+    if (nameEmCache.size > 800) nameEmCache.clear();
+    nameEmCache.set(key, em);
+    return em;
+  }
+
+  function applyNameFont(em) {
+    const availW = Math.max(160, (dom.stageNumber.parentElement && dom.stageNumber.parentElement.clientWidth) || (window.innerWidth - 76));
+    const px = Math.max(6, Math.min(84, (availW - 10) / Math.max(0.7, em)));
+    dom.stageNumber.style.fontSize = `${px.toFixed(2)}px`;
+  }
+
   function controlColumns(count) {
     if (count <= 2) return count;
     if (count === 3) return 3;
@@ -1166,22 +1314,70 @@
 
   function layoutStageGrid() {
     const count = stageGridBuilt.count;
-    const digits = stageGridBuilt.width;
-    if (!count || !digits) return;
+    if (!count) return;
     const availW = Math.max(160, dom.stageGrid.clientWidth || (window.innerWidth - 76));
     const availH = 190;
-    const cols = controlColumns(count);
-    const rows = Math.ceil(count / cols);
-    const fontW = (availW - (cols - 1) * 10) / (cols * digits * 0.68);
-    const fontH = (availH - (rows - 1) * 8) / (rows * 1.12);
-    const font = Math.max(14, Math.min(fontW, fontH, 46));
+    let cols = controlColumns(count);
+    let font = 12;
+    if (stageGridBuilt.mode === 'name') {
+      const ems = stageGridBuilt.slotEms || [];
+      let best = null;
+      const maxCols = Math.max(1, Math.min(5, count));
+      for (let candidate = 1; candidate <= maxCols; candidate += 1) {
+        const rows = Math.ceil(count / candidate);
+        const colW = new Array(candidate).fill(0);
+        for (let i = 0; i < count; i += 1) {
+          const c = i % candidate;
+          colW[c] = Math.max(colW[c], Number(ems[i]) || 1);
+        }
+        const totalEm = colW.reduce((a, b) => a + b, 0);
+        const fontW = (availW - (candidate - 1) * 10) / Math.max(0.5, totalEm);
+        const fontH = (availH - (rows - 1) * 8) / (rows * 1.12);
+        const size = Math.max(6, Math.min(fontW, fontH, 46));
+        const empty = rows * candidate - count;
+        const score = size - rows * 0.6 - empty * 0.1;
+        if (!best || score > best.score + 0.01) best = { cols: candidate, size, score };
+      }
+      if (best) { cols = best.cols; font = best.size; }
+    } else {
+      const rows = Math.ceil(count / cols);
+      const fontW = (availW - (cols - 1) * 10) / (cols * Math.max(0.5, stageGridBuilt.width * 0.68));
+      const fontH = (availH - (rows - 1) * 8) / (rows * 1.12);
+      font = Math.max(6, Math.min(fontW, fontH, 46));
+    }
     dom.stageGrid.style.fontSize = `${font.toFixed(2)}px`;
     dom.stageGrid.style.gridTemplateColumns = `repeat(${cols}, max-content)`;
   }
 
-  function buildStageGrid(count, digits, mode, numbers) {
+  function buildStageGrid(count, digits, mode, numbers, opts) {
+    const options = opts || {};
+    const isName = Boolean(options.isName);
     const frozen = mode === 'rolling' && Array.isArray(numbers) ? Math.min(count, numbers.length) : 0;
-    stageGridBuilt = { count, width: digits, frozen };
+    let slotEms = [];
+    let templates = [];
+    if (isName) {
+      const ctx = options.nameCtx || buildNameContext('');
+      if (mode === 'final') {
+        slotEms = Array.from({ length: count }, (_, i) => nameTextEm(String(numbers[i] ?? '')));
+      } else {
+        templates = [];
+        for (let i = 0; i < count; i += 1) {
+          templates.push(i < frozen ? null : pickNameTemplate(ctx));
+        }
+        slotEms = Array.from({ length: count }, (_, i) => (i < frozen
+          ? nameTextEm(String(numbers[i] ?? ''))
+          : templateEm(templates[i], ctx.maxEm)));
+      }
+    }
+    stageGridBuilt = {
+      count,
+      width: digits,
+      frozen,
+      mode: isName ? 'name' : 'number',
+      slotEms,
+      nameCtx: isName ? (options.nameCtx || null) : null,
+      templates,
+    };
     dom.stageNumber.hidden = true;
     dom.stageGrid.hidden = false;
     dom.stageGrid.textContent = '';
@@ -1197,7 +1393,9 @@
         item.textContent = String(numbers[i] ?? '');
       } else {
         item.className = 'stage-grid-item is-rolling';
-        item.textContent = randomDigits(digits);
+        item.textContent = isName
+          ? randomNameFromTemplate(templates[i], stageGridBuilt.nameCtx)
+          : randomDigits(digits);
       }
       frag.appendChild(item);
     }
@@ -1205,8 +1403,15 @@
     layoutStageGrid();
   }
 
-  function startPreview(width) {
+  function startPreview(width, nameRoll) {
     stopPreview();
+    if (nameRoll) {
+      const { ctx, template } = nameRoll;
+      const tick = () => { dom.stageNumber.textContent = randomNameFromTemplate(template, ctx); };
+      tick();
+      previewTimer = window.setInterval(tick, 55);
+      return;
+    }
     const tick = () => { dom.stageNumber.textContent = randomDigits(width); };
     tick();
     previewTimer = window.setInterval(tick, 55);
@@ -1214,10 +1419,15 @@
 
   function startGridPreview(width) {
     stopPreview();
+    const isName = stageGridBuilt.mode === 'name';
     const tick = () => {
       const cells = dom.stageGrid.querySelectorAll('.stage-grid-item');
       const start = stageGridBuilt.frozen || 0;
-      for (let i = start; i < cells.length; i += 1) cells[i].textContent = randomDigits(width);
+      for (let i = start; i < cells.length; i += 1) {
+        cells[i].textContent = isName
+          ? randomNameFromTemplate(stageGridBuilt.templates[i], stageGridBuilt.nameCtx)
+          : randomDigits(width);
+      }
     };
     tick();
     previewTimer = window.setInterval(tick, 55);
@@ -1296,6 +1506,175 @@
     dom.quickError.hidden = !message;
   }
 
+  function savedPoolType() {
+    return state && state.poolType === 'name' ? 'name' : 'number';
+  }
+
+  function refreshNumbersDirty() {
+    if (!state) return false;
+    const saved = savedPoolType();
+    numbersDirty = poolTypeDraft !== saved || dom.numbersInput.value !== (state.numbersText || '');
+    return numbersDirty;
+  }
+
+  function syncPoolTypeUI() {
+    const isName = poolTypeDraft === 'name';
+    dom.poolTypeNumber.setAttribute('aria-checked', String(!isName));
+    dom.poolTypeName.setAttribute('aria-checked', String(isName));
+    dom.poolTitle.textContent = isName ? '名单设置' : '号码设置';
+    dom.quickForm.hidden = isName;
+    dom.namesActions.hidden = !isName;
+    dom.numbersInput.placeholder = isName ? '每行一个姓名' : '001-100，或每行一个号码';
+    dom.numbersInput.setAttribute('aria-label', isName ? '名单池' : '号码池');
+    dom.saveNumbersBtn.textContent = isName ? '保存名单' : '保存号码';
+  }
+
+  function setPoolType(type) {
+    if (!state || !connected || busy || settingsBusy || state.phase === 'rolling') return;
+    const nextType = type === 'name' ? 'name' : 'number';
+    if (poolTypeDraft === nextType) return;
+    poolDrafts[poolTypeDraft] = { text: dom.numbersInput.value };
+    poolTypeDraft = nextType;
+    const cached = poolDrafts[nextType];
+    dom.numbersInput.value = cached
+      ? cached.text
+      : (nextType === savedPoolType() ? (state.numbersText || '') : '');
+    syncPoolTypeUI();
+    hideNumbersError();
+    refreshNumbersDirty();
+    updateControls();
+  }
+
+  function parseCsvFirstColumn(text) {
+    const rows = [];
+    let cur = '';
+    let inQuote = false;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (inQuote) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') { cur += '"'; i += 1; }
+          else inQuote = false;
+        } else {
+          cur += ch;
+        }
+      } else if (ch === '"' && cur === '') {
+        inQuote = true;
+      } else if (ch === ',') {
+        rows.push(cur);
+        cur = '';
+        let q = false;
+        while (i + 1 < text.length) {
+          i += 1;
+          const c = text[i];
+          if (q) {
+            if (c === '"') {
+              if (text[i + 1] === '"') i += 1;
+              else q = false;
+            }
+          } else if (c === '"') {
+            q = true;
+          } else if (c === '\n') {
+            break;
+          }
+        }
+      } else if (ch === '\n') {
+        rows.push(cur);
+        cur = '';
+      } else if (ch !== '\r') {
+        cur += ch;
+      }
+    }
+    rows.push(cur);
+    return rows.join('\n');
+  }
+
+  const NAME_HEADERS = new Set(['姓名', '名字', '名称', '学生姓名', 'name', 'names', 'list', '名单']);
+
+  function parseNamesFromText(raw, csvMode) {
+    let text = String(raw || '').replace(/^\uFEFF/, '');
+    if (csvMode) text = parseCsvFirstColumn(text);
+    const normalized = text
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    const items = normalized.length > 1 && NAME_HEADERS.has(normalized[0].toLowerCase())
+      ? normalized.slice(1)
+      : normalized;
+    const out = [];
+    const seen = new Set();
+    for (const name of items) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    return out;
+  }
+
+  function readNamesFile(file) {
+    return file.arrayBuffer().then((buf) => {
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch (err) {
+        try {
+          return new TextDecoder('gb18030').decode(buf);
+        } catch (err2) {
+          return new TextDecoder().decode(buf);
+        }
+      }
+    });
+  }
+
+  function applyNamesDraft(names, sourceLabel) {
+    dom.numbersInput.value = names.join('\n');
+    hideNumbersError();
+    refreshNumbersDirty();
+    updateControls();
+    toast(`${sourceLabel} ${names.length} 个姓名，保存名单后生效`);
+  }
+
+  async function importNamesFile(file) {
+    if (!state || !file || !connected || busy || settingsBusy || state.phase === 'rolling') return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast('名单文件不能超过 2 MB');
+      return;
+    }
+    try {
+      const text = await readNamesFile(file);
+      const csvMode = /\.csv$/i.test(file.name) || /csv/i.test(file.type || '');
+      const names = parseNamesFromText(text, csvMode);
+      if (!names.length) {
+        toast('文件中没有可读取的姓名');
+        return;
+      }
+      applyNamesDraft(names, '已读取');
+    } catch (err) {
+      toast('文件读取失败，请重试');
+    }
+  }
+
+  async function pasteNamesFromClipboard() {
+    if (!state || !connected || busy || settingsBusy || state.phase === 'rolling') return;
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      dom.numbersInput.focus();
+      toast('请长按输入框粘贴');
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      const names = parseNamesFromText(text, false);
+      if (!names.length) {
+        toast('剪贴板中没有姓名');
+        return;
+      }
+      applyNamesDraft(names, '已读取');
+    } catch (err) {
+      dom.numbersInput.focus();
+      toast('请长按输入框粘贴');
+    }
+  }
+
   function syncQuickFromSaved(text) {
     const saved = String(text || '').trim();
     if (syncedNumbersText === saved) return;
@@ -1351,7 +1730,7 @@
     dom.quickStart.value = start;
     dom.quickEnd.value = end;
     dom.numbersInput.value = text;
-    numbersDirty = text !== ((state && state.numbersText) || '');
+    refreshNumbersDirty();
     hideNumbersError();
     updateControls();
     if (!numbersDirty) {
@@ -1377,7 +1756,11 @@
 
     dom.modeTogether.setAttribute('aria-checked', String(!sequential));
     dom.modeSequential.setAttribute('aria-checked', String(sequential));
-    dom.modeState.textContent = sequential ? '每次暂停锁定一个号码' : '同时揭晓全部号码';
+    const isNamePool = savedPoolType() === 'name';
+    const unitLabel = isNamePool ? '姓名' : '号码';
+    dom.modeState.textContent = sequential
+      ? (isNamePool ? '每次暂停锁定一个姓名' : '每次暂停锁定一个号码')
+      : (isNamePool ? '同时揭晓全部姓名' : '同时揭晓全部号码');
 
     dom.drawBtn.classList.toggle('is-busy', busy);
     if (busy) {
@@ -1402,10 +1785,12 @@
       }
     } else if (eligible <= 0) {
       dom.drawBtn.disabled = true;
-      dom.drawBtnText.textContent = state.poolCount === 0 ? '等待设置号码' : '号码已抽完';
+      dom.drawBtnText.textContent = state.poolCount === 0
+        ? (isNamePool ? '等待设置名单' : '等待设置号码')
+        : (isNamePool ? '名单已抽完' : '号码已抽完');
     } else if (notEnough) {
       dom.drawBtn.disabled = true;
-      dom.drawBtnText.textContent = '可抽号码不足';
+      dom.drawBtnText.textContent = isNamePool ? '可抽姓名不足' : '可抽号码不足';
     } else if (sequential && partialRound) {
       dom.drawBtn.disabled = false;
       dom.drawBtnText.textContent = '继续完成本轮';
@@ -1419,28 +1804,33 @@
     const lockSettings = disabled || rolling || settingsBusy || busy || partialRound;
     dom.modeTogether.disabled = lockSettings;
     dom.modeSequential.disabled = lockSettings;
+    dom.poolTypeNumber.disabled = lockSettings;
+    dom.poolTypeName.disabled = lockSettings;
+    dom.importNamesBtn.disabled = lockSettings;
+    dom.pasteNamesBtn.disabled = lockSettings;
     dom.numbersInput.disabled = lockSettings;
     dom.quickStart.disabled = lockSettings;
     dom.quickEnd.disabled = lockSettings;
     dom.quickGenerateBtn.disabled = lockSettings;
     dom.saveNumbersBtn.disabled = lockSettings || !numbersDirty;
     dom.repeatSwitch.disabled = lockSettings;
-    dom.numbersMeta.textContent = numbersDirty ? '有未保存修改' : `${state.poolCount} 个号码`;
+    dom.numbersMeta.textContent = numbersDirty ? '有未保存修改' : `${state.poolCount} 个${unitLabel}`;
 
     dom.batchValue.textContent = String(drawCount);
     const batchWarn = !rolling && state.poolCount > 0 && notEnough;
     dom.batchState.classList.toggle('is-warn', batchWarn);
+    const singleDrawLabel = isNamePool ? '单个姓名抽取' : '单号抽取';
     if (batchWarn) {
       dom.batchState.textContent = partialRound
         ? `还需 ${needNow} 个，当前仅剩 ${eligible} 个`
-        : `可抽号码不足，当前仅剩 ${eligible} 个`;
+        : `可抽${unitLabel}不足，当前仅剩 ${eligible} 个`;
     } else if (sequential) {
       const pool = Math.max(0, Number(state.poolCount) || 0);
       dom.batchState.textContent = pool < drawCount
-        ? '号码池数量少于抽取数量'
-        : (drawCount > 1 ? `挨个暂停，共 ${drawCount} 个号码` : '单号抽取');
+        ? `${isNamePool ? '名单' : '号码池'}数量少于抽取数量`
+        : (drawCount > 1 ? `挨个暂停，共 ${drawCount} 个${unitLabel}` : singleDrawLabel);
     } else {
-      dom.batchState.textContent = drawCount > 1 ? `${drawCount} 个号码同时揭晓` : '单号抽取';
+      dom.batchState.textContent = drawCount > 1 ? `${drawCount} 个${unitLabel}同时揭晓` : singleDrawLabel;
     }
     dom.batchMinus.disabled = lockSettings || drawCount <= 1;
     dom.batchPlus.disabled = lockSettings || drawCount >= MAX_DRAW_COUNT;
@@ -1526,19 +1916,25 @@
     try {
       const data = await api(sessionPath('action'), {
         method: 'POST',
-        body: { type: 'updateSettings', numbersText: dom.numbersInput.value },
+        body: { type: 'updateSettings', poolType: poolTypeDraft, numbersText: dom.numbersInput.value },
       });
       numbersDirty = false;
       syncedNumbersText = null;
+      poolDrafts = { number: null, name: null };
+      poolTypeDraft = data.state.poolType === 'name' ? 'name' : 'number';
       const applied = applyState(data.state);
       if (!applied && state) {
         const text = state.numbersText || '';
         if (dom.numbersInput.value !== text) dom.numbersInput.value = text;
         hideNumbersError();
-        syncQuickFromSaved(text);
+        syncPoolTypeUI();
+        if (savedPoolType() === 'number') syncQuickFromSaved(text);
         updateControls();
       }
-      toast(data.state.poolCount > 0 ? `已保存 ${data.state.poolCount} 个号码` : '号码池已清空');
+      const savedIsName = data.state.poolType === 'name';
+      toast(data.state.poolCount > 0
+        ? `已保存 ${data.state.poolCount} 个${savedIsName ? '姓名' : '号码'}`
+        : `${savedIsName ? '名单' : '号码池'}已清空`);
     } catch (err) {
       if ([401, 403, 404].includes(err.status)) {
         handleExpired();
@@ -1807,6 +2203,8 @@
         dom.pairInput.value = '';
         dom.pairInput.blur();
         numbersDirty = false;
+        poolTypeDraft = 'number';
+        poolDrafts = { number: null, name: null };
         syncedNumbersText = null;
         historySignature = '';
         resetCustomLocal();
@@ -1841,10 +2239,24 @@
     });
 
     dom.numbersInput.addEventListener('input', () => {
-      numbersDirty = dom.numbersInput.value !== ((state && state.numbersText) || '');
+      refreshNumbersDirty();
       hideNumbersError();
       updateControls();
     });
+
+    dom.poolTypeNumber.addEventListener('click', () => setPoolType('number'));
+    dom.poolTypeName.addEventListener('click', () => setPoolType('name'));
+    dom.importNamesBtn.addEventListener('click', () => {
+      if (!state || !connected || busy || settingsBusy || state.phase === 'rolling') return;
+      dom.namesFileInput.value = '';
+      dom.namesFileInput.click();
+    });
+    dom.namesFileInput.addEventListener('change', () => {
+      const file = dom.namesFileInput.files && dom.namesFileInput.files[0];
+      dom.namesFileInput.value = '';
+      if (file) importNamesFile(file);
+    });
+    dom.pasteNamesBtn.addEventListener('click', pasteNamesFromClipboard);
 
     dom.saveNumbersBtn.addEventListener('click', saveNumbers);
     dom.repeatSwitch.addEventListener('click', toggleRepeat);
@@ -1860,7 +2272,7 @@
       if (!state || busy) return;
       openConfirm({
         title: '重置本轮？',
-        text: '中奖记录将被清空，号码池保持不变。',
+        text: `中奖记录将被清空，${state.poolType === 'name' ? '名单' : '号码池'}保持不变。`,
         ok: '确认重置',
         danger: true,
         onConfirm: async () => {
@@ -1916,6 +2328,9 @@
 
     window.addEventListener('resize', () => {
       if (!dom.stageGrid.hidden) layoutStageGrid();
+      else if (state && state.poolType === 'name' && dom.stageNumber.textContent && dom.stageNumber.textContent !== '· · ·') {
+        applyNameFont(nameTextEm(dom.stageNumber.textContent));
+      }
     });
 
     window.addEventListener('pagehide', () => {

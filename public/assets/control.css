@@ -629,6 +629,7 @@ button {
 .stage-grid-item {
   font-weight: 650;
   line-height: 1;
+  text-align: center;
   color: #fbf7ef;
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
@@ -877,6 +878,25 @@ button {
 .numbers-input:disabled {
   color: #98989d;
   opacity: 0.72;
+}
+
+.pool-switch {
+  margin-bottom: 14px;
+}
+
+.names-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.names-actions .btn {
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 14px;
+  font-size: 14px;
+  margin-top: 0;
 }
 
 .numbers-card .btn {

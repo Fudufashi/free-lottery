@@ -95,6 +95,28 @@
     },
   };
 
+  const NAME_TEXT_MAP = {
+    idleEmptyText: '等待名单',
+    idleEmptySub: '手机端配对后录入名单',
+    rollingSubMulti: '同时抽取 {count} 个姓名',
+    revealedSubMulti: '第 {round} 次抽取 · {count} 个姓名',
+    statPoolLabel: '名单池',
+  };
+
+  function textsForPool(rawTexts, isName) {
+    const texts = rawTexts || {};
+    if (!isName) return texts;
+    const out = Object.assign({}, texts);
+    Object.keys(NAME_TEXT_MAP).forEach((key) => {
+      if (texts[key] === DISPLAY_DEFAULTS.texts[key]) out[key] = NAME_TEXT_MAP[key];
+    });
+    return out;
+  }
+
+  function poolIsName() {
+    return Boolean(state && state.poolType === 'name');
+  }
+
   let session = null;
   let state = null;
   let es = null;
@@ -264,11 +286,13 @@
   let appliedDisplaySig = '';
 
   function applyDisplayConfig(display, force) {
-    const sig = JSON.stringify(display || null);
+    const isNamePool = poolIsName();
+    const sig = `${isNamePool ? 'name' : 'number'}|${JSON.stringify(display || null)}`;
     if (!force && sig === appliedDisplaySig) return;
     appliedDisplaySig = sig;
     currentDisplay = normalizeDisplay(display);
-    const { texts, colors, visibility } = currentDisplay;
+    const { colors, visibility } = currentDisplay;
+    const texts = textsForPool(currentDisplay.texts, isNamePool);
     applyTheme(colors);
     if (stageModel.visible) { glyphAtlases.clear(); drawStage(); }
 
@@ -309,9 +333,25 @@
   }
 
   /* ===== 基础工具 ===== */
+  function readStorageWithLegacy(key, suffix) {
+    try {
+      const current = localStorage.getItem(key);
+      if (current !== null) return current;
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const other = localStorage.key(i);
+        if (!other || other === key || !other.endsWith(suffix)) continue;
+        const legacy = localStorage.getItem(other);
+        if (legacy === null) continue;
+        localStorage.setItem(key, legacy);
+        return legacy;
+      }
+    } catch (err) { /* ignore */ }
+    return null;
+  }
+
   function loadSession() {
     try {
-      const obj = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+      const obj = JSON.parse(readStorageWithLegacy(STORE_KEY, '_lottery_screen_v1') || 'null');
       if (obj && obj.sessionId && obj.screenToken) return obj;
     } catch (err) { /* ignore */ }
     return null;
@@ -678,11 +718,15 @@
     const nextDrawCount = Math.max(1, Number(next.drawCount) || 1);
     const prevRevealMode = prev ? (prev.revealMode === 'sequential' ? 'sequential' : 'together') : 'together';
     const nextRevealMode = next.revealMode === 'sequential' ? 'sequential' : 'together';
+    const prevPoolType = prev && prev.poolType === 'name' ? 'name' : 'number';
+    const nextPoolType = next.poolType === 'name' ? 'name' : 'number';
+    const isNamePool = nextPoolType === 'name';
+    const unitLabel = isNamePool ? '姓名' : '号码';
     const prevMode = visualMode(prev);
     const nextMode = visualMode(next);
     state = next;
     applyDisplayConfig(next.display, Boolean(initial));
-    const displayTexts = currentDisplay.texts;
+    const displayTexts = textsForPool(currentDisplay.texts, isNamePool);
 
     document.body.classList.remove('phase-idle', 'phase-rolling', 'phase-revealed');
     document.body.classList.add(`phase-${next.phase}`);
@@ -693,6 +737,7 @@
       && sameNumbers(prevCurrent, nextCurrent)
       && prevRollSeq === next.rollSeq
       && prevRevealMode === nextRevealMode
+      && prevPoolType === nextPoolType
       && prevMode === nextMode
       && (prev ? prev.width : next.width) === next.width
       && stageModel.visible && stageModel.mode === nextMode && stageModel.final;
@@ -708,6 +753,7 @@
         || prevRollSeq !== next.rollSeq
         || prevMode !== nextMode
         || prevRevealMode !== nextRevealMode
+        || prevPoolType !== nextPoolType
         || (prev ? prev.width : -1) !== next.width
         || (nextMode === 'batch' && prevBatchCount !== batchCount)
         || !stageModel.visible || stageModel.mode !== nextMode;
@@ -738,12 +784,12 @@
         dom.heroSub.textContent = fillTemplate(displayTexts.rollingSubMulti, {
           count: nextDrawCount, round: rollRound, index: 1, total: nextDrawCount,
         });
-        dom.srStatus.textContent = `正在抽取 ${nextDrawCount} 个号码`;
+        dom.srStatus.textContent = `正在抽取 ${nextDrawCount} 个${unitLabel}`;
       } else {
         dom.heroSub.textContent = fillTemplate(displayTexts.rollingSubSingle, {
           count: 1, round: rollRound, index: 1, total: 1,
         });
-        dom.srStatus.textContent = '正在抽取号码';
+        dom.srStatus.textContent = `正在抽取${unitLabel}`;
       }
     } else if (next.phase === 'revealed' && nextCurrent.length > 0) {
       if (!sameFinalReveal) {
@@ -760,8 +806,8 @@
           round, count: nextCurrent.length, index: nextCurrent.length, total,
         });
         dom.srStatus.textContent = drawn < total
-          ? `已抽出 ${nextCurrent.length} 个号码，共 ${total} 个`
-          : `本轮号码 ${nextCurrent.join('、')}`;
+          ? `已抽出 ${nextCurrent.length} 个${unitLabel}，共 ${total} 个`
+          : `本轮${unitLabel} ${nextCurrent.join('、')}`;
       } else {
         dom.heroSub.textContent = nextCurrent.length > 1
           ? fillTemplate(displayTexts.revealedSubMulti, {
@@ -770,11 +816,11 @@
           : fillTemplate(displayTexts.revealedSubSingle, {
             round, count: 1, index: 1, total: 1,
           });
-        dom.srStatus.textContent = `中奖号码 ${nextCurrent.join('、')}`;
+        dom.srStatus.textContent = `中奖${unitLabel} ${nextCurrent.join('、')}`;
       }
     } else {
       showIdle(next.poolCount, initial || prevPhase !== 'idle');
-      dom.srStatus.textContent = next.poolCount > 0 ? '准备就绪，待揭晓' : '等待设置号码池';
+      dom.srStatus.textContent = next.poolCount > 0 ? '准备就绪，待揭晓' : `等待设置${isNamePool ? '名单' : '号码池'}`;
     }
 
     // 面板信息放在舞台渲染之后更新，避免在 20 组滚轮读取布局前写入大量 DOM。
@@ -843,11 +889,119 @@
     final: false,
     sequential: false,
     frozen: 0,
+    poolType: 'number',
+    nameCtx: null,
+    templates: [],
+    slotEm: [],
   };
 
   function randomDigits(length) {
     let out = '';
     for (let i = 0; i < length; i += 1) out += String(Math.floor(Math.random() * 10));
+    return out;
+  }
+
+  function nameCharKind(ch) {
+    if (/^\s$/.test(ch)) return 'space';
+    if (/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/.test(ch)) return 'han';
+    if (/[A-Za-z]/.test(ch)) return 'latin';
+    return 'other';
+  }
+
+  function buildNameTemplate(name) {
+    const tpl = [];
+    for (const ch of Array.from(String(name || ''))) {
+      const kind = nameCharKind(ch);
+      tpl.push(kind === 'space' ? { type: 'space' } : { type: kind });
+    }
+    return tpl;
+  }
+
+  function templateEmWidth(template, maxEm) {
+    if (!template || !template.length) return 1;
+    let em = 0;
+    for (const part of template) {
+      if (part.type === 'space') { em += 0.34; continue; }
+      const fallback = part.type === 'han' ? 1 : 0.68;
+      em += (maxEm && maxEm[part.type]) || fallback;
+    }
+    return Math.max(0.6, em);
+  }
+
+  let screenNameCache = { key: null, value: null };
+  let screenMeasureCtx = null;
+  const screenNameEmCache = new Map();
+
+  function screenFontFamily() {
+    return getComputedStyle(document.body).fontFamily || 'sans-serif';
+  }
+
+  function screenNameEm(text) {
+    const key = String(text || '');
+    if (screenNameEmCache.has(key)) return screenNameEmCache.get(key);
+    if (!screenMeasureCtx) screenMeasureCtx = document.createElement('canvas').getContext('2d');
+    screenMeasureCtx.font = `650 100px ${screenFontFamily()}`;
+    const em = Math.max(0.6, screenMeasureCtx.measureText(key).width / 100);
+    if (screenNameEmCache.size > 1200) screenNameEmCache.clear();
+    screenNameEmCache.set(key, em);
+    return em;
+  }
+
+  function buildScreenNameContext(text) {
+    const names = String(text || '').replace(/\r/g, '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const templates = [];
+    const pools = { han: [], latin: [], other: [] };
+    const seen = { han: new Set(), latin: new Set(), other: new Set() };
+    names.forEach((name) => {
+      const tpl = buildNameTemplate(name);
+      if (!tpl.length) return;
+      templates.push(tpl);
+      for (const ch of Array.from(name)) {
+        const kind = nameCharKind(ch);
+        if (kind === 'space') continue;
+        if (pools[kind] && !seen[kind].has(ch)) {
+          seen[kind].add(ch);
+          pools[kind].push(ch);
+        }
+      }
+    });
+    const maxEm = { han: 1, latin: 0.7, other: 0.8 };
+    try {
+      if (!screenMeasureCtx) screenMeasureCtx = document.createElement('canvas').getContext('2d');
+      screenMeasureCtx.font = `650 100px ${screenFontFamily()}`;
+      ['latin', 'other'].forEach((kind) => {
+        let widest = maxEm[kind];
+        pools[kind].forEach((ch) => {
+          widest = Math.max(widest, screenMeasureCtx.measureText(ch).width / 100);
+        });
+        maxEm[kind] = widest;
+      });
+    } catch (err) { /* use fallbacks */ }
+    templates.forEach((tpl) => { tpl.maxEm = templateEmWidth(tpl, maxEm); });
+    return { templates, pools, maxEm };
+  }
+
+  function getScreenNameCtx() {
+    const text = (state && state.numbersText) || '';
+    if (screenNameCache.key === text && screenNameCache.value) return screenNameCache.value;
+    screenNameCache = { key: text, value: buildScreenNameContext(text) };
+    return screenNameCache.value;
+  }
+
+  function pickNameTemplate(ctx) {
+    if (!ctx || !ctx.templates.length) return null;
+    return ctx.templates[Math.floor(Math.random() * ctx.templates.length)];
+  }
+
+  function randomNameFromTemplate(template, ctx) {
+    if (!template || !ctx) return '';
+    let out = '';
+    for (const part of template) {
+      if (part.type === 'space') { out += ' '; continue; }
+      const pool = ctx.pools[part.type];
+      if (pool && pool.length) out += pool[Math.floor(Math.random() * pool.length)];
+      else out += '·';
+    }
     return out;
   }
 
@@ -893,6 +1047,33 @@
       const empty = rows * cols - count;
       const score = size - rows * 0.9 - empty * 0.25;
       if (!best || score > best.score + 0.01) best = { cols, rows, size, score };
+    }
+    return best;
+  }
+
+  function computeNameBatchLayout(count, slotEm) {
+    const availW = stageW * 0.86;
+    const availH = stageH * 0.82;
+    const gapXEm = 0.7;
+    const gapYEm = 0.28;
+    const itemEm = 1.06;
+    let best = null;
+    const maxCols = Math.max(1, Math.min(5, count));
+    for (let cols = 1; cols <= maxCols; cols += 1) {
+      const rows = Math.ceil(count / cols);
+      const colW = new Array(cols).fill(0);
+      for (let i = 0; i < count; i += 1) {
+        const c = i % cols;
+        colW[c] = Math.max(colW[c], slotEm[i] || 1);
+      }
+      const totalWEm = colW.reduce((a, b) => a + b, 0) + (cols - 1) * gapXEm;
+      const totalHEm = rows * itemEm + (rows - 1) * gapYEm;
+      const px = Math.min(availW / totalWEm, availH / totalHEm, 300);
+      const empty = rows * cols - count;
+      const score = px - rows * 1.6 - empty * 0.35;
+      if (!best || score > best.score + 0.01) {
+        best = { cols, rows, px, score, colW, totalWEm, totalH: totalHEm * px, gapX: gapXEm * px, gapY: gapYEm * px, itemH: itemEm * px };
+      }
     }
     return best;
   }
@@ -995,6 +1176,31 @@
     }
   }
 
+  function drawNameLine(ctx, text, centerX, centerY, px, color, glow, family) {
+    const accent = parseHexColor(currentDisplay.colors.accent, DISPLAY_DEFAULTS.colors.accent);
+    ctx.font = `650 ${px}px ${family}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = color;
+    if (glow) {
+      ctx.shadowColor = `rgba(${accent.rgb.join(', ')}, 0.20)`;
+      ctx.shadowBlur = px * 0.10;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    } else {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+    }
+    const metrics = ctx.measureText(text);
+    const asc = metrics.actualBoundingBoxAscent || px * 0.78;
+    const desc = metrics.actualBoundingBoxDescent || px * 0.18;
+    ctx.fillText(text, centerX, centerY + (asc - desc) / 2);
+    if (glow) {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+    }
+  }
+
   function drawStage() {
     if (!stageModel.visible) return;
     const canvas = dom.stageCanvas;
@@ -1007,8 +1213,17 @@
 
     const glow = stageModel.final;
     const ink = currentDisplay.colors.ink;
+    const accent = currentDisplay.colors.accent;
+    const isName = stageModel.poolType === 'name';
+
     if (stageModel.mode === 'single') {
       const text = String(stageModel.numbers[0] || '');
+      if (isName) {
+        const em = Math.max(0.7, stageModel.slotEm[0] || screenNameEm(text));
+        const px = Math.max(12, Math.min((stageW * 0.86) / em, stageH * 0.78, 470));
+        drawNameLine(ctx, text, stageW / 2, stageH / 2, px, ink, glow, screenFontFamily());
+        return;
+      }
       const digits = Math.max(1, text.length || stageModel.digits);
       const px = singleFontPx(stageModel.digits);
       const atlas = getGlyphAtlas(px, ink, glow);
@@ -1021,6 +1236,40 @@
     }
 
     const count = Math.max(1, stageModel.count);
+    if (isName) {
+      const slotEm = Array.from({ length: count }, (_, idx) => {
+        const stored = stageModel.slotEm[idx];
+        if (stored) return stored;
+        return screenNameEm(String(stageModel.numbers[idx] || ''));
+      });
+      const layout = computeNameBatchLayout(count, slotEm);
+      if (!layout) return;
+      const px = Math.max(12, layout.px);
+      const family = screenFontFamily();
+      const totalW = layout.totalWEm * px;
+      const startX = (stageW - totalW) / 2;
+      const startY = (stageH - layout.totalH) / 2;
+      const colX = [];
+      let cursorX = startX;
+      for (let c = 0; c < layout.cols; c += 1) {
+        colX.push(cursorX);
+        cursorX += layout.colW[c] * px + layout.gapX;
+      }
+      for (let idx = 0; idx < count; idx += 1) {
+        const row = Math.floor(idx / layout.cols);
+        const col = idx % layout.cols;
+        const centerX = colX[col] + (layout.colW[col] * px) / 2;
+        const centerY = startY + row * (layout.itemH + layout.gapY) + layout.itemH / 2;
+        const locked = !stageModel.final && stageModel.sequential && idx < stageModel.frozen;
+        const color = locked ? accent : ink;
+        drawNameLine(
+          ctx, String(stageModel.numbers[idx] || ''), centerX, centerY,
+          px, color, stageModel.final || locked, family
+        );
+      }
+      return;
+    }
+
     const digits = Math.max(1, stageModel.digits);
     const layout = computeBatchLayout(count, digits);
     const px = Math.max(12, layout.size);
@@ -1054,11 +1303,17 @@
 
   function startSpinTimer() {
     stopSpin();
+    const isName = stageModel.poolType === 'name';
     const tick = () => {
       if (!stageModel.visible || !stageModel.rolling) return;
       const start = stageModel.sequential ? stageModel.frozen : 0;
       for (let i = start; i < stageModel.count; i += 1) {
-        stageModel.numbers[i] = randomDigits(stageModel.digits);
+        if (isName) {
+          const tpl = stageModel.templates[i] || pickNameTemplate(stageModel.nameCtx);
+          stageModel.numbers[i] = randomNameFromTemplate(tpl, stageModel.nameCtx);
+        } else {
+          stageModel.numbers[i] = randomDigits(stageModel.digits);
+        }
       }
       drawStage();
     };
@@ -1073,6 +1328,10 @@
     stageModel.final = false;
     stageModel.sequential = false;
     stageModel.frozen = 0;
+    stageModel.poolType = 'number';
+    stageModel.nameCtx = null;
+    stageModel.templates = [];
+    stageModel.slotEm = [];
     const canvas = dom.stageCanvas;
     canvas.hidden = true;
     canvas.classList.remove('is-rolling', 'is-final', 'is-pop');
@@ -1087,7 +1346,7 @@
     hideStageCanvas();
     dom.idleView.hidden = false;
 
-    const texts = currentDisplay.texts;
+    const texts = textsForPool(currentDisplay.texts, poolIsName());
     const word = poolCount > 0 ? texts.idleReadyText : texts.idleEmptyText;
     const title = poolCount > 0 ? texts.idleReadyEyebrow : texts.idleEmptyEyebrow;
     const sub = poolCount > 0 ? texts.idleReadySub : texts.idleEmptySub;
@@ -1110,6 +1369,7 @@
     clearTimeout(confettiClearTimer);
     clearConfetti();
 
+    const isName = poolIsName();
     const digits = Math.max(1, Number(width) || 1);
     const canvas = dom.stageCanvas;
     dom.idleView.hidden = true;
@@ -1119,12 +1379,27 @@
     stageModel.visible = true;
     stageModel.mode = 'single';
     stageModel.count = 1;
-    stageModel.digits = digits;
-    stageModel.numbers = [randomDigits(digits)];
     stageModel.rolling = true;
     stageModel.final = false;
     stageModel.sequential = false;
     stageModel.frozen = 0;
+    stageModel.poolType = isName ? 'name' : 'number';
+    if (isName) {
+      const ctx = getScreenNameCtx();
+      const template = pickNameTemplate(ctx);
+      const text = randomNameFromTemplate(template, ctx);
+      stageModel.digits = Math.max(1, Array.from(text).length || digits || 2);
+      stageModel.nameCtx = ctx;
+      stageModel.templates = [template];
+      stageModel.slotEm = [template ? templateEmWidth(template, ctx.maxEm) : screenNameEm(text)];
+      stageModel.numbers = [text];
+    } else {
+      stageModel.digits = digits;
+      stageModel.nameCtx = null;
+      stageModel.templates = [];
+      stageModel.slotEm = [];
+      stageModel.numbers = [randomDigits(digits)];
+    }
     resizeStageCanvas();
     startSpinTimer();
   }
@@ -1136,13 +1411,34 @@
     clearTimeout(confettiClearTimer);
     clearConfetti();
 
+    const isName = poolIsName();
     const digits = Math.max(1, Number(width) || 1);
     const n = Math.max(1, Number(count) || 1);
+    const nameCtx = isName ? getScreenNameCtx() : null;
     const frozen = sequential
       ? (Array.isArray(frozenNumbers) ? frozenNumbers : [])
         .slice(0, n)
-        .map((x) => String(x).padStart(digits, '0'))
+        .map((x) => (isName ? String(x ?? '') : String(x ?? '').padStart(digits, '0')))
       : [];
+    const templates = [];
+    const slotEm = [];
+    const numbers = [];
+    for (let idx = 0; idx < n; idx += 1) {
+      if (idx < frozen.length) {
+        numbers.push(frozen[idx]);
+        if (isName) {
+          templates.push(null);
+          slotEm.push(screenNameEm(frozen[idx]));
+        }
+      } else if (isName) {
+        const tpl = pickNameTemplate(nameCtx);
+        templates.push(tpl);
+        numbers.push(randomNameFromTemplate(tpl, nameCtx));
+        slotEm.push(tpl ? templateEmWidth(tpl, nameCtx.maxEm) : 1);
+      } else {
+        numbers.push(randomDigits(digits));
+      }
+    }
     const canvas = dom.stageCanvas;
     dom.idleView.hidden = true;
     canvas.hidden = false;
@@ -1154,10 +1450,11 @@
     stageModel.digits = digits;
     stageModel.sequential = Boolean(sequential);
     stageModel.frozen = frozen.length;
-    stageModel.numbers = Array.from(
-      { length: n },
-      (_, idx) => (idx < frozen.length ? frozen[idx] : randomDigits(digits))
-    );
+    stageModel.poolType = isName ? 'name' : 'number';
+    stageModel.nameCtx = nameCtx;
+    stageModel.templates = isName ? templates : [];
+    stageModel.slotEm = isName ? slotEm : [];
+    stageModel.numbers = numbers;
     stageModel.rolling = true;
     stageModel.final = false;
     resizeStageCanvas();
@@ -1168,12 +1465,26 @@
     if (!stageModel.visible || stageModel.mode !== 'batch' || !stageModel.sequential) return;
     const n = stageModel.count;
     const digits = Math.max(1, stageModel.digits);
+    const isName = stageModel.poolType === 'name';
+    const ctx = isName ? (stageModel.nameCtx || getScreenNameCtx()) : null;
     const frozen = (Array.isArray(frozenNumbers) ? frozenNumbers : [])
       .slice(0, n)
-      .map((x) => String(x).padStart(digits, '0'));
-    for (let i = 0; i < frozen.length; i += 1) stageModel.numbers[i] = frozen[i];
+      .map((x) => (isName ? String(x ?? '') : String(x ?? '').padStart(digits, '0')));
+    for (let i = 0; i < frozen.length; i += 1) {
+      stageModel.numbers[i] = frozen[i];
+      if (isName) {
+        stageModel.templates[i] = null;
+        stageModel.slotEm[i] = screenNameEm(frozen[i]);
+      }
+    }
     for (let i = frozen.length; i < n; i += 1) {
-      if (!stageModel.numbers[i]) stageModel.numbers[i] = randomDigits(digits);
+      if (isName) {
+        if (!stageModel.templates[i]) stageModel.templates[i] = pickNameTemplate(ctx);
+        if (!stageModel.slotEm[i]) stageModel.slotEm[i] = templateEmWidth(stageModel.templates[i], ctx.maxEm);
+        if (!stageModel.numbers[i]) stageModel.numbers[i] = randomNameFromTemplate(stageModel.templates[i], ctx);
+      } else if (!stageModel.numbers[i]) {
+        stageModel.numbers[i] = randomDigits(digits);
+      }
     }
     stageModel.frozen = frozen.length;
     drawStage();
@@ -1186,13 +1497,13 @@
   }
 
   function showFinal(number, animateFromRolling) {
+    const isName = poolIsName();
     const text = String(number);
     const width = Math.max(1, text.length);
     stopSpin();
     settleToken += 1;
     const token = settleToken;
     clearTimeout(settleTimer);
-    settleTimer = 0;
     clearTimeout(confettiClearTimer);
     if (!animateFromRolling) clearConfetti();
 
@@ -1205,6 +1516,10 @@
     stageModel.mode = 'single';
     stageModel.count = 1;
     stageModel.digits = width;
+    stageModel.poolType = isName ? 'name' : 'number';
+    stageModel.nameCtx = null;
+    stageModel.templates = [];
+    stageModel.slotEm = isName ? [screenNameEm(text)] : [];
     stageModel.numbers = [text];
     stageModel.rolling = false;
     stageModel.final = true;
@@ -1222,12 +1537,12 @@
 
   function showBatchFinal(numbers, animateFromRolling) {
     const count = numbers.length;
+    const isName = poolIsName();
     const width = Math.max(1, ...numbers.map((n) => String(n).length));
     stopSpin();
     settleToken += 1;
     const token = settleToken;
     clearTimeout(settleTimer);
-    settleTimer = 0;
     clearTimeout(confettiClearTimer);
     if (!animateFromRolling) clearConfetti();
 
@@ -1236,11 +1551,16 @@
     canvas.hidden = false;
     canvas.classList.remove('is-rolling', 'is-pop');
     canvas.classList.add('is-final');
+    const texts = numbers.map((n) => String(n ?? ''));
     stageModel.visible = true;
     stageModel.mode = 'batch';
     stageModel.count = Math.max(1, count);
     stageModel.digits = width;
-    stageModel.numbers = numbers.map((n) => String(n || '').padStart(width, '0'));
+    stageModel.poolType = isName ? 'name' : 'number';
+    stageModel.nameCtx = null;
+    stageModel.templates = [];
+    stageModel.slotEm = isName ? texts.map((n) => screenNameEm(n)) : [];
+    stageModel.numbers = isName ? texts : texts.map((n) => n.padStart(width, '0'));
     stageModel.rolling = false;
     stageModel.final = true;
     stageModel.sequential = true;

@@ -506,6 +506,12 @@ body.phase-revealed .hero-sub {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.05);
 }
 
+.recent-chip span {
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .recent-chip i {
   font-style: normal;
   font-size: 0.68em;

@@ -44,6 +44,7 @@ HOST = os.environ.get("LOTTERY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LOTTERY_PORT", "8788"))
 
 MAX_NUMBERS = 5000
+MAX_NAME_LENGTH = 40
 MAX_DIGITS = 12
 MAX_DRAW_COUNT = 20
 MAX_TITLE_LEN = 24
@@ -251,6 +252,7 @@ def initial_state() -> dict:
     return {
         "title": "幸运抽奖",
         "display": default_display(),
+        "poolType": "number",
         "numbers": [],
         "allowRepeat": False,
         "drawCount": 1,
@@ -273,7 +275,12 @@ def normalize_state(state: dict) -> dict:
     if not isinstance(state.get("title"), str):
         state["title"] = "幸运抽奖"
     state["display"] = normalize_display(state.get("display"), state["title"])
+    pool_type = state.get("poolType", "number")
+    state["poolType"] = "name" if pool_type == "name" else "number"
     state.setdefault("numbers", [])
+    if not isinstance(state["numbers"], list):
+        state["numbers"] = []
+    state["numbers"] = [str(item) for item in state["numbers"]]
     state.setdefault("allowRepeat", False)
     draw_count = state.get("drawCount", 1)
     if isinstance(draw_count, bool) or not isinstance(draw_count, int):
@@ -369,6 +376,35 @@ def parse_numbers(text) -> list[str]:
         if len(values) > MAX_NUMBERS:
             raise ApiError(400, "too_many_numbers", f"号码数量不能超过 {MAX_NUMBERS} 个")
     return [str(n).zfill(width) for n in sorted(values)]
+
+
+def parse_names(text) -> list[str]:
+    if not isinstance(text, str):
+        raise ApiError(400, "invalid_names", "名单内容格式不正确")
+    if len(text) > 400_000:
+        raise ApiError(400, "names_too_large", "名单内容过长")
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        name = " ".join(line.split())
+        if not name:
+            continue
+        if len(name) > MAX_NAME_LENGTH:
+            raise ApiError(400, "name_too_long", f"单个姓名不能超过 {MAX_NAME_LENGTH} 个字符")
+        if name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+        if len(names) > MAX_NUMBERS:
+            raise ApiError(400, "too_many_names", f"名单数量不能超过 {MAX_NUMBERS} 个")
+    return names
+
+
+def format_pool_text(state: dict) -> str:
+    numbers = state.get("numbers", [])
+    if state.get("poolType") == "name":
+        return "\n".join(str(n) for n in numbers)
+    return format_numbers(numbers)
 
 
 def format_numbers(numbers: list[str]) -> str:
@@ -561,6 +597,7 @@ def build_public_state(conn, row) -> dict:
     numbers = state["numbers"]
     winners = state["winners"]
     allow_repeat = bool(state["allowRepeat"])
+    pool_type = state["poolType"]
     draw_count = int(state["drawCount"])
     reveal_mode = state["revealMode"]
     round_target = int(state["roundTarget"])
@@ -575,7 +612,8 @@ def build_public_state(conn, row) -> dict:
         "code": row["code"],
         "title": state["title"],
         "display": state["display"],
-        "numbersText": format_numbers(numbers),
+        "poolType": pool_type,
+        "numbersText": format_pool_text(state),
         "width": max((len(n) for n in numbers), default=0),
         "allowRepeat": allow_repeat,
         "drawCount": draw_count,
@@ -730,8 +768,11 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
             if action == "start":
                 if state["phase"] == "rolling":
                     return build_public_state(conn, row)
+                is_name_pool = state.get("poolType") == "name"
+                pool_label = "名单" if is_name_pool else "号码池"
+                pool_unit = "姓名" if is_name_pool else "号码"
                 if not state["numbers"]:
-                    raise ApiError(409, "empty_pool", "请先设置号码池")
+                    raise ApiError(409, "empty_pool", f"请先设置{pool_label}")
                 mode = state["revealMode"]
                 count = int(state["drawCount"])
                 round_no = int(state.get("drawSeq", 0))
@@ -745,8 +786,8 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
                     candidates = eligible_numbers(state)
                 if len(candidates) < need:
                     if need == 1 and not candidates:
-                        raise ApiError(409, "no_eligible", "号码池中已没有可抽号码")
-                    raise ApiError(409, "not_enough", f"可抽号码不足，需要 {need} 个，当前仅剩 {len(candidates)} 个")
+                        raise ApiError(409, "no_eligible", f"{pool_label}中已没有可抽{pool_unit}")
+                    raise ApiError(409, "not_enough", f"可抽{pool_unit}不足，需要 {need} 个，当前仅剩 {len(candidates)} 个")
                 if not continuing:
                     state["drawSeq"] = round_no + 1
                     state["roundTarget"] = count
@@ -788,7 +829,8 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
                     if take > 0:
                         rng = secrets.SystemRandom()
                         picked = rng.sample(eligible, take)
-                        picked.sort(key=int)
+                        if state.get("poolType") != "name":
+                            picked.sort(key=int)
                         round_no = int(state.get("drawSeq", 0))
                         if round_no <= 0:
                             round_no = 1
@@ -873,9 +915,21 @@ def apply_action(session_id: str, action: str, payload: dict) -> dict:
                     if draw_count != state["drawCount"] and is_partial_sequential(state):
                         raise ApiError(409, "round_in_progress", "当前轮次尚未抽完，请先完成本轮或重置")
                     new_state["drawCount"] = draw_count
-                if "numbersText" in payload:
-                    numbers = parse_numbers(payload["numbersText"])
-                    if numbers != state["numbers"]:
+                next_pool_type = state["poolType"]
+                if "poolType" in payload:
+                    pool_type_value = payload["poolType"]
+                    if pool_type_value not in ("number", "name"):
+                        raise ApiError(400, "invalid_pool_type", "奖池类型格式不正确")
+                    next_pool_type = pool_type_value
+                pool_type_changed = next_pool_type != state["poolType"]
+                if "numbersText" in payload or pool_type_changed:
+                    if "numbersText" in payload:
+                        raw_text = payload["numbersText"]
+                        numbers = parse_names(raw_text) if next_pool_type == "name" else parse_numbers(raw_text)
+                    else:
+                        numbers = []
+                    new_state["poolType"] = next_pool_type
+                    if numbers != state["numbers"] or pool_type_changed:
                         new_state["numbers"] = numbers
                         new_state["winners"] = []
                         new_state["current"] = []

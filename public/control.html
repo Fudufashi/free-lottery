@@ -100,8 +100,12 @@
 
         <section class="card numbers-card">
           <div class="card-head">
-            <h2>号码设置</h2>
+            <h2 id="poolTitle">号码设置</h2>
             <span class="card-meta" id="numbersMeta">0 个号码</span>
+          </div>
+          <div class="mode-switch pool-switch" role="radiogroup" aria-label="奖池类型">
+            <button class="mode-option" id="poolTypeNumber" type="button" role="radio" aria-checked="true">号码</button>
+            <button class="mode-option" id="poolTypeName" type="button" role="radio" aria-checked="false">名单</button>
           </div>
           <form class="quick-form" id="quickForm" novalidate>
             <label class="quick-field" for="quickStart">
@@ -134,6 +138,11 @@
             <button class="quick-btn" id="quickGenerateBtn" type="submit">生成</button>
           </form>
           <p class="form-error quick-error" id="quickError" role="alert" hidden></p>
+          <div class="names-actions" id="namesActions" hidden>
+            <button class="btn btn-secondary" id="importNamesBtn" type="button">导入名单</button>
+            <button class="btn btn-secondary" id="pasteNamesBtn" type="button">粘贴</button>
+            <input id="namesFileInput" type="file" accept=".txt,.csv,text/plain,text/csv" hidden>
+          </div>
           <textarea
             id="numbersInput"
             class="numbers-input"
